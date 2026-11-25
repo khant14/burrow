@@ -445,9 +445,11 @@ class _HostEditorState extends State<HostEditor> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Jump hosts, port forwarding. Most hosts don\'t need these.',
-                      style: TextStyle(fontSize: 12, color: c.faint),
+                    Expanded(
+                      child: Text(
+                        'Jump hosts, port forwarding. Most hosts don\'t need these.',
+                        style: TextStyle(fontSize: 12, color: c.faint),
+                      ),
                     ),
                   ],
                 ),
