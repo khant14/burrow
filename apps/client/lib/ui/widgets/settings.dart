@@ -68,10 +68,33 @@ class SettingsPanel extends StatelessWidget {
               divisions: 12,
               activeColor: c.accent,
               inactiveColor: c.border,
-              onChanged: app.setFontSize,
+              // Save once the drag ends, not on every frame of it.
+              onChanged: app.previewFontSize,
+              onChangeEnd: app.setFontSize,
               semanticFormatterCallback: (v) => 'Font size ${v.round()} points',
             ),
             const SizedBox(height: 12),
+            _label(context, 'Host health'),
+            MergeSemantics(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Every couple of minutes, check that each host answers '
+                      'on its SSH port. Servers log each check, and strict '
+                      'intrusion blockers may count them against you.',
+                      style: TextStyle(fontSize: 12, color: c.muted),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Switch(
+                    value: app.healthChecks,
+                    onChanged: app.setHealthChecks,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
             _label(context, 'Sync'),
             const SyncSection(),
             const SizedBox(height: 16),

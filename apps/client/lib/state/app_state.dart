@@ -36,6 +36,9 @@ class AppState extends ChangeNotifier {
   String terminalThemeId = 'loam';
   double fontSize = 13;
 
+  /// Whether hosts get periodic reachability checks (see HealthMonitor).
+  bool healthChecks = true;
+
   /// [path] overrides the store location (tests, or a second profile).
   static Future<AppState> load({String? path}) async {
     File? file;
@@ -49,37 +52,21 @@ class AppState extends ChangeNotifier {
     }
     final s = AppState._(file);
     if (file != null && file.existsSync()) {
+      var intact = false;
       try {
-        final j = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-        s.hosts.addAll(
-          (j['hosts'] as List).map(
-            (e) => Host.fromJson(e as Map<String, dynamic>),
-          ),
+        intact = s._read(
+          jsonDecode(file.readAsStringSync()) as Map<String, dynamic>,
         );
-        s.snippets.addAll(
-          (j['snippets'] as List).map(
-            (e) => Snippet.fromJson(e as Map<String, dynamic>),
-          ),
-        );
-        s.themeMode = ThemeMode.values.byName(
-          j['themeMode'] as String? ?? 'system',
-        );
-        s.terminalThemeId = j['terminalTheme'] as String? ?? s.terminalThemeId;
-        s.fontSize = (j['fontSize'] as num?)?.toDouble() ?? s.fontSize;
-        final meta = j['syncMeta'] as Map<String, dynamic>? ?? const {};
-        meta.forEach((id, v) {
-          final m = v as Map<String, dynamic>;
-          s.syncMeta[id] = (
-            updatedAt: m['u'] as int? ?? 0,
-            dirty: m['d'] as bool? ?? false,
-          );
-        });
-        (j['tombstones'] as Map<String, dynamic>? ?? const {}).forEach(
-          (id, t) => s.tombstones[id] = t as int,
-        );
-        final sc = j['sync'] as Map<String, dynamic>?;
-        if (sc != null) s.syncConfig = SyncConfig.fromJson(sc);
       } catch (_) {}
+      if (!intact) {
+        // Keep the file as it was before the next save writes over it, so
+        // whatever couldn't be read here isn't lost for good.
+        try {
+          file.copySync(
+            '${file.path}.unreadable-${DateTime.now().millisecondsSinceEpoch}',
+          );
+        } catch (_) {}
+      }
     } else {
       s.snippets.addAll([
         Snippet(id: newId(), name: 'Disk usage', command: 'df -h'),
@@ -94,26 +81,73 @@ class AppState extends ChangeNotifier {
     return s;
   }
 
+  /// Fills in a saved store. False when part of it couldn't be read; a host
+  /// that can't be read (from a newer Burrow, say) doesn't take the rest with it.
+  bool _read(Map<String, dynamic> j) {
+    var intact = true;
+    for (final e in j['hosts'] as List) {
+      try {
+        hosts.add(Host.fromJson(e as Map<String, dynamic>));
+      } catch (_) {
+        intact = false;
+      }
+    }
+    snippets.addAll(
+      (j['snippets'] as List).map(
+        (e) => Snippet.fromJson(e as Map<String, dynamic>),
+      ),
+    );
+    themeMode = ThemeMode.values.byName(j['themeMode'] as String? ?? 'system');
+    terminalThemeId = j['terminalTheme'] as String? ?? terminalThemeId;
+    fontSize = (j['fontSize'] as num?)?.toDouble() ?? fontSize;
+    healthChecks = j['healthChecks'] as bool? ?? healthChecks;
+    final meta = j['syncMeta'] as Map<String, dynamic>? ?? const {};
+    meta.forEach((id, v) {
+      final m = v as Map<String, dynamic>;
+      syncMeta[id] = (
+        updatedAt: m['u'] as int? ?? 0,
+        dirty: m['d'] as bool? ?? false,
+      );
+    });
+    (j['tombstones'] as Map<String, dynamic>? ?? const {}).forEach(
+      (id, t) => tombstones[id] = t as int,
+    );
+    final sc = j['sync'] as Map<String, dynamic>?;
+    if (sc != null) syncConfig = SyncConfig.fromJson(sc);
+    return intact;
+  }
+
   void _save() {
     notifyListeners();
     final f = _file;
     if (f == null) return;
-    f.parent.createSync(recursive: true);
-    f.writeAsStringSync(
-      jsonEncode({
-        'hosts': hosts.map((h) => h.toJson()).toList(),
-        'snippets': snippets.map((s) => s.toJson()).toList(),
-        'themeMode': themeMode.name,
-        'terminalTheme': terminalThemeId,
-        'fontSize': fontSize,
-        'syncMeta': {
-          for (final e in syncMeta.entries)
-            e.key: {'u': e.value.updatedAt, 'd': e.value.dirty},
-        },
-        'tombstones': tombstones,
-        if (syncConfig != null) 'sync': syncConfig!.toJson(),
-      }),
-    );
+    try {
+      f.parent.createSync(recursive: true);
+      // Write a new file and swap it in: a crash or full disk mid-write can't
+      // leave a half-written store behind.
+      File('${f.path}.tmp')
+        ..writeAsStringSync(
+          jsonEncode({
+            'hosts': hosts.map((h) => h.toJson()).toList(),
+            'snippets': snippets.map((s) => s.toJson()).toList(),
+            'themeMode': themeMode.name,
+            'terminalTheme': terminalThemeId,
+            'fontSize': fontSize,
+            'healthChecks': healthChecks,
+            'syncMeta': {
+              for (final e in syncMeta.entries)
+                e.key: {'u': e.value.updatedAt, 'd': e.value.dirty},
+            },
+            'tombstones': tombstones,
+            if (syncConfig != null) 'sync': syncConfig!.toJson(),
+          }),
+          flush: true,
+        )
+        ..renameSync(f.path);
+    } catch (e) {
+      // Changes stay in memory and go out with the next save.
+      debugPrint('Burrow could not save ${f.path}: $e');
+    }
   }
 
   /// Hosts grouped by folder, in insertion order; ungrouped hosts last.
@@ -165,32 +199,40 @@ class AppState extends ChangeNotifier {
   // ---- Sync plumbing, driven by SyncService ----
 
   /// Every host plus pending deletes, as the sync engine expects them.
-  List<SyncItem> syncSnapshot() => [
-    for (final h in hosts)
-      SyncItem(
-        id: h.id,
-        kind: 'host',
-        data: jsonEncode(h.toJson()),
-        updatedAt: syncMeta[h.id]?.updatedAt ?? 0,
-        deleted: false,
-        dirty: syncMeta[h.id]?.dirty ?? true,
-      ),
-    for (final e in tombstones.entries)
-      SyncItem(
-        id: e.key,
-        kind: 'host',
-        data: '',
-        updatedAt: e.value,
-        deleted: true,
-        dirty: true,
-      ),
-  ];
+  List<SyncItem> syncSnapshot() {
+    // A host without bookkeeping (from an older store) is new to the server.
+    // Record it now, so the finished round can tell it wasn't edited meanwhile.
+    for (final h in hosts) {
+      syncMeta.putIfAbsent(h.id, () => (updatedAt: _now(), dirty: true));
+    }
+    return [
+      for (final h in hosts)
+        SyncItem(
+          id: h.id,
+          kind: 'host',
+          data: jsonEncode(h.toJson()),
+          updatedAt: syncMeta[h.id]?.updatedAt ?? 0,
+          deleted: false,
+          dirty: syncMeta[h.id]?.dirty ?? true,
+        ),
+      for (final e in tombstones.entries)
+        SyncItem(
+          id: e.key,
+          kind: 'host',
+          data: '',
+          updatedAt: e.value,
+          deleted: true,
+          dirty: true,
+        ),
+    ];
+  }
 
   /// Applies a finished round. Items edited locally while the round ran are left alone.
   void applySyncRound(SyncRound r, List<SyncItem> snapshot) {
     final seen = {for (final s in snapshot) s.id: s.updatedAt};
     int? current(String id) => syncMeta[id]?.updatedAt ?? tombstones[id];
     bool untouched(String id) => current(id) == seen[id];
+    var unread = false;
     for (final it in r.apply) {
       if (it.kind != 'host' || !untouched(it.id)) continue;
       if (it.deleted) {
@@ -206,7 +248,11 @@ class AppState extends ChangeNotifier {
           i < 0 ? hosts.add(h) : hosts[i] = h;
           syncMeta[h.id] = (updatedAt: it.updatedAt, dirty: false);
           tombstones.remove(h.id);
-        } catch (_) {}
+        } catch (_) {
+          // From a newer Burrow, say. Keep the cursor where it was, so the
+          // change comes round again (and lands once this app can read it).
+          unread = true;
+        }
       }
     }
     for (final id in r.pushed) {
@@ -215,7 +261,10 @@ class AppState extends ChangeNotifier {
       if (m != null) syncMeta[id] = (updatedAt: m.updatedAt, dirty: false);
       tombstones.remove(id);
     }
-    syncConfig = syncConfig?.copyWith(cursor: r.cursor, lastSyncedAt: _now());
+    syncConfig = syncConfig?.copyWith(
+      cursor: unread ? null : r.cursor,
+      lastSyncedAt: _now(),
+    );
     _save();
   }
 
@@ -223,7 +272,8 @@ class AppState extends ChangeNotifier {
   /// device is lost when joining an account that already has hosts.
   void startSync(SyncConfig c) {
     syncConfig = c;
-    tombstones.clear();
+    // Pending deletes stay: they only exist when this device was signed in
+    // before and lost its keychain entries, and must still reach the server.
     for (final h in hosts) {
       final m = syncMeta[h.id];
       syncMeta[h.id] = (updatedAt: m?.updatedAt ?? _now(), dirty: true);
@@ -273,15 +323,29 @@ class AppState extends ChangeNotifier {
     _save();
   }
 
+  /// Shows a font size without saving it, while a slider is being dragged.
+  void previewFontSize(double v) {
+    fontSize = v.clamp(10, 22);
+    notifyListeners();
+  }
+
   void setFontSize(double v) {
     fontSize = v.clamp(10, 22);
+    _save();
+  }
+
+  void setHealthChecks(bool on) {
+    healthChecks = on;
     _save();
   }
 }
 
 /// Expands a leading `~` so the Rust side gets an absolute key path.
+/// (`~user` is left alone; it names another account's home.)
 String expandHome(String path) {
-  if (!path.startsWith('~')) return path;
+  if (path != '~' && !path.startsWith('~/') && !path.startsWith(r'~\')) {
+    return path;
+  }
   final home =
       Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
   return home + path.substring(1);

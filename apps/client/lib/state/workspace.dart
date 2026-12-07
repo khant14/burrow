@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
@@ -11,9 +12,18 @@ import 'keys.dart';
 
 enum SessionStatus { connecting, connected, closed, failed }
 
+/// A connection problem, already worded for people.
+class ConnectProblem implements Exception {
+  const ConnectProblem(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// One SSH shell bound to one terminal buffer.
 class TerminalSession extends ChangeNotifier {
-  TerminalSession(this.host, this._password) {
+  TerminalSession(this.host, this._password, {this.askPassphrase}) {
     terminal.onOutput = (data) =>
         _ssh?.write(data: utf8.encode(_applyCtrl(data)));
     terminal.onResize = (w, h, _, _) => _ssh?.resize(cols: w, rows: h);
@@ -22,6 +32,13 @@ class TerminalSession extends ChangeNotifier {
 
   final Host host;
   final String? _password;
+
+  /// Asks for the passphrase of a locked private key. Null when cancelled.
+  final Future<String?> Function()? askPassphrase;
+
+  /// Kept in memory for this session, like the password, so reopening the
+  /// tunnel doesn't ask again.
+  String? _passphrase;
   final terminal = Terminal(maxLines: 10000);
   final focusNode = FocusNode();
   final id = newId();
@@ -29,32 +46,22 @@ class TerminalSession extends ChangeNotifier {
   String? error;
   SshSession? _ssh;
   StreamSubscription<String>? _sub;
+  bool _dialing = false;
 
   Future<void> connect() async {
-    _set(SessionStatus.connecting);
+    // "Try again" can be tapped twice before it goes away, and a second dial
+    // would open a second shell writing into the same terminal.
+    if (_dialing || _ssh != null || _disposed) return;
+    _dialing = true;
     error = null;
+    _set(SessionStatus.connecting);
     try {
-      final pem = host.auth == AuthMethod.key
-          ? await KeyStore.read(host.id)
-          : null;
-      final ssh = await SshSession.connect(
-        target: SshTarget(
-          host: host.hostname,
-          port: host.port,
-          username: host.username,
-          password: host.auth == AuthMethod.password ? _password : null,
-          keyPath: host.auth == AuthMethod.key
-              ? expandHome(host.keyPath ?? '')
-              : null,
-          keyPem: pem,
-        ),
-        cols: terminal.viewWidth,
-        rows: terminal.viewHeight,
-      );
+      final ssh = await _dial();
       if (_disposed) return ssh.close();
       _ssh = ssh;
       ssh.resize(cols: terminal.viewWidth, rows: terminal.viewHeight);
       _set(SessionStatus.connected);
+      unawaited(_sub?.cancel());
       _sub = ssh
           .output()
           .cast<List<int>>()
@@ -69,6 +76,76 @@ class TerminalSession extends ChangeNotifier {
     } catch (e) {
       error = friendlyError(e.toString());
       _set(SessionStatus.failed);
+    } finally {
+      _dialing = false;
+    }
+  }
+
+  Future<SshSession> _dial() async {
+    final jump = host.jumpHost?.trim() ?? '';
+    if (jump.isNotEmpty) {
+      // Going direct could reach a different machine than the one behind the
+      // jump host, and hand it these credentials.
+      throw ConnectProblem(
+        "Burrow can't go through a jump host yet, and this host uses $jump. "
+        'Clear it under Advanced in the host settings to connect directly.',
+      );
+    }
+    String? pem, keyPath;
+    if (host.auth == AuthMethod.key) {
+      try {
+        pem = await KeyStore.read(host.id);
+      } catch (e) {
+        throw ConnectProblem("Couldn't open the keychain for this key. $e");
+      }
+      if (pem == null) {
+        final path = expandHome(host.keyPath?.trim() ?? '');
+        // A path from another device (through sync) or from ~/.ssh/config
+        // can't be opened where keys live in the keychain.
+        if (path.isEmpty || (KeyStore.inKeychain && !File(path).existsSync())) {
+          throw const ConnectProblem(
+            "There's no private key for this host on this device yet. Add it "
+            "in the host's settings.",
+          );
+        }
+        keyPath = path;
+      }
+    }
+    while (true) {
+      try {
+        return await SshSession.connect(
+          target: SshTarget(
+            host: host.hostname,
+            port: host.port,
+            username: host.username,
+            password: host.auth == AuthMethod.password ? _password : null,
+            keyPath: keyPath,
+            keyPem: pem,
+            keyPassphrase: _passphrase,
+          ),
+          cols: terminal.viewWidth,
+          rows: terminal.viewHeight,
+        );
+      } catch (e) {
+        final raw = e.toString();
+        if (raw.contains('key is encrypted')) {
+          final p = await askPassphrase?.call();
+          if (p == null || _disposed) {
+            throw const ConnectProblem(
+              'This private key is locked with a passphrase.',
+            );
+          }
+          _passphrase = p;
+          continue;
+        }
+        if (_passphrase != null && raw.contains('could not load private key')) {
+          _passphrase = null;
+          throw const ConnectProblem(
+            "That passphrase didn't unlock the private key.",
+          );
+        }
+        rethrow;
+      }
     }
   }
 
@@ -128,6 +205,9 @@ class Workspace extends ChangeNotifier {
   /// Set by the shell so the workspace can ask for a password.
   PasswordPrompt? askPassword;
 
+  /// Set by the shell so a session can ask for a private key's passphrase.
+  PasswordPrompt? askPassphrase;
+
   WorkspaceTab? get active => tabs.isEmpty ? null : tabs[activeIndex];
 
   Future<TerminalSession?> _start(Host host) async {
@@ -136,17 +216,24 @@ class Workspace extends ChangeNotifier {
       pw = await askPassword?.call(host);
       if (pw == null) return null;
     }
-    final s = TerminalSession(host, pw)..addListener(notifyListeners);
-    return s;
+    return TerminalSession(
+      host,
+      pw,
+      askPassphrase: () async => await askPassphrase?.call(host),
+    )..addListener(notifyListeners);
   }
 
   Future<TerminalSession?> open(Host host) async {
     final s = await _start(host);
     if (s == null) return null;
+    _addTab(s);
+    return s;
+  }
+
+  void _addTab(TerminalSession s) {
     tabs.add(WorkspaceTab(s));
     activeIndex = tabs.length - 1;
     _changed();
-    return s;
   }
 
   /// Splits the active tab, opening [host] (or the active pane's host) beside it.
@@ -155,6 +242,8 @@ class Workspace extends ChangeNotifier {
     if (tab == null) return;
     final s = await _start(host ?? tab.active.host);
     if (s == null) return;
+    // The tab can close while the password is being asked for.
+    if (!tabs.contains(tab)) return _addTab(s);
     tab.panes.add(s);
     tab.focused = tab.panes.length - 1;
     _changed();
@@ -163,15 +252,19 @@ class Workspace extends ChangeNotifier {
   void focus(int tab, [int? pane]) {
     if (tab < 0 || tab >= tabs.length) return;
     activeIndex = tab;
-    if (pane != null) tabs[tab].focused = pane;
+    if (pane != null && pane >= 0 && pane < tabs[tab].panes.length) {
+      tabs[tab].focused = pane;
+    }
     _changed();
   }
 
   void closeTab(int i) {
-    for (final p in tabs[i].panes) {
+    if (i < 0 || i >= tabs.length) return;
+    for (final p in tabs.removeAt(i).panes) {
       p.dispose();
     }
-    tabs.removeAt(i);
+    // Closing a tab to the left keeps the same tab in front.
+    if (i < activeIndex) activeIndex--;
     activeIndex = activeIndex.clamp(0, tabs.isEmpty ? 0 : tabs.length - 1);
     _changed();
   }
@@ -217,7 +310,8 @@ String friendlyError(String raw) {
     return "The server didn't accept those credentials.";
   }
   if (r.contains('could not load private key')) {
-    return "Couldn't read that private key. Check the path and passphrase.";
+    return "Couldn't read that private key. Check the key in the host's "
+        'settings.';
   }
   if (r.contains('timed out') ||
       r.contains('unreachable') ||

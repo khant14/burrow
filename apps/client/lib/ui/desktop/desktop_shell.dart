@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/host.dart';
 import '../../state/app_state.dart';
+import '../../state/keys.dart';
 import '../../state/workspace.dart';
 import '../theme.dart';
 import '../widgets/art.dart';
@@ -40,6 +41,7 @@ class _DesktopShellState extends State<DesktopShell> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     ws.askPassword = (h) => askPassword(context, h.label);
+    ws.askPassphrase = (h) => askPassphrase(context, h.label);
   }
 
   @override
@@ -51,7 +53,7 @@ class _DesktopShellState extends State<DesktopShell> {
   /// Global shortcuts run before the terminal sees the key. ⌘ on Apple platforms, Ctrl+Shift elsewhere.
   bool _onKey(KeyEvent e) {
     if (e is! KeyDownEvent) return false;
-    if (!isAppShortcut(e)) return false;
+    if (!isAppShortcut(e) || !_inFront) return false;
     const digits = [
       PhysicalKeyboardKey.digit1,
       PhysicalKeyboardKey.digit2,
@@ -73,12 +75,17 @@ class _DesktopShellState extends State<DesktopShell> {
     return true;
   }
 
+  /// False while a dialog, menu or the palette is open over the shell: its
+  /// shortcuts would act on tabs hidden behind it.
+  bool get _inFront => mounted && (ModalRoute.isCurrentOf(context) ?? true);
+
   DateTime _lastAt = DateTime(0);
   PhysicalKeyboardKey? _lastKey;
 
   /// Runs an app command. The macOS menu bar and the key handler can both see
   /// the same ⌘ press, so a repeat within a moment is dropped.
   void _command(PhysicalKeyboardKey key) {
+    if (!_inFront) return;
     final now = DateTime.now();
     if (key == _lastKey && now.difference(_lastAt).inMilliseconds < 150) return;
     _lastKey = key;
@@ -305,28 +312,34 @@ class _DesktopShellState extends State<DesktopShell> {
   }
 
   Future<void> _import() async {
-    String? text;
-    if (isMac) {
-      final user = Platform.environment['USER'];
-      final f = await openFile(
-        initialDirectory: user == null ? null : '/Users/$user/.ssh',
-        confirmButtonText: 'Import',
-      );
-      if (f == null || !mounted) return;
-      text = await f.readAsString();
-      if (!mounted) return;
+    String message;
+    try {
+      String? text;
+      if (isMac) {
+        final user = Platform.environment['USER'];
+        final f = await openFile(
+          initialDirectory: user == null ? null : '/Users/$user/.ssh',
+          confirmButtonText: 'Import',
+        );
+        if (f == null || !mounted) return;
+        text = await f.readAsString();
+        if (!mounted) return;
+      }
+      final n = app.importSshConfig(text);
+      message = n == 0
+          ? 'Nothing new in ~/.ssh/config. You already have them all.'
+          : 'Brought in $n host${n == 1 ? '' : 's'} from ~/.ssh/config'
+                '${KeyStore.inKeychain ? '. Add each key in the host settings.' : ''}';
+    } catch (e) {
+      // Unreadable, or not text at all.
+      message = "Couldn't read that file: $e";
     }
-    final n = app.importSshConfig(text);
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
         width: 360,
-        content: Text(
-          n == 0
-              ? 'Nothing new in ~/.ssh/config. You already have them all.'
-              : 'Brought in $n host${n == 1 ? '' : 's'} from ~/.ssh/config'
-                    '${isMac ? '. Add each key in the host settings.' : ''}',
-        ),
+        content: Text(message),
       ),
     );
   }
@@ -548,7 +561,9 @@ class _SidebarState extends State<_Sidebar> {
       case 'edit':
         editHost(context, host: h, compact: false);
       case 'delete':
-        shell.app.removeHost(h);
+        if (await confirmRemoveHost(context, h) && mounted) {
+          shell.app.removeHost(h);
+        }
     }
   }
 
@@ -675,6 +690,8 @@ class _SidebarState extends State<_Sidebar> {
         i >= 0 ? ws.focus(i) : ws.open(h);
       },
       onSecondaryTapDown: (d) => _menu(h, d.globalPosition),
+      // Touchscreens have no right-click.
+      onLongPressStart: (d) => _menu(h, d.globalPosition),
       child: Row(
         children: [
           StatusDot(status),
@@ -761,6 +778,7 @@ class _TabState extends State<_Tab> {
   Widget build(BuildContext context) {
     final c = context.c;
     final s = widget.tab.active;
+    final closable = _hover || widget.active;
     final title = widget.tab.panes.length > 1
         ? '${s.host.label} +${widget.tab.panes.length - 1}'
         : s.host.label;
@@ -809,15 +827,21 @@ class _TabState extends State<_Tab> {
                 ),
               ),
               const SizedBox(width: 6),
-              AnimatedOpacity(
-                duration: kFast,
-                opacity: _hover || widget.active ? 1 : 0,
-                child: InkResponse(
-                  onTap: widget.onClose,
-                  radius: 12,
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(Icons.close, size: 13, color: c.faint),
+              // A hidden close button mustn't catch taps: on a touchscreen
+              // there's no hover, and touching an inactive tab near its edge
+              // would close it instead of switching to it.
+              IgnorePointer(
+                ignoring: !closable,
+                child: AnimatedOpacity(
+                  duration: kFast,
+                  opacity: closable ? 1 : 0,
+                  child: InkResponse(
+                    onTap: widget.onClose,
+                    radius: 12,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.close, size: 13, color: c.faint),
+                    ),
                   ),
                 ),
               ),

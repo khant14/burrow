@@ -12,7 +12,7 @@ Burrow is an SSH client. It is built to collect nothing about you.
 
 ## Network connections
 
-Burrow connects only to the servers you add, using SSH. To show whether a server is up, it opens a plain TCP connection to that server's SSH port every so often. These connections go straight from your device to your server. On iOS, connecting to a server on your own network needs the Local Network permission, which Burrow asks for the first time.
+Burrow connects only to the servers you add, using SSH. To show whether a server is up, it opens a plain TCP connection to that server's SSH port every couple of minutes while Burrow is on screen. You can turn this off in Settings. These connections go straight from your device to your server. On iOS, connecting to a server on your own network needs the Local Network permission, which Burrow asks for the first time.
 
 ## What Burrow does not do
 

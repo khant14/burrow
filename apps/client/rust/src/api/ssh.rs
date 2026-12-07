@@ -7,6 +7,9 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use crate::frb_generated::StreamSink;
 
+/// Largest output message handed to Dart at once.
+const MAX_BATCH: usize = 256 * 1024;
+
 pub struct SshTarget {
     pub host: String,
     pub port: u16,
@@ -57,7 +60,15 @@ impl SshSession {
     /// Terminal output. The stream ends when the shell exits.
     pub async fn output(&self, sink: StreamSink<Vec<u8>>) {
         let Some(mut rx) = self.output.lock().unwrap().take() else { return };
-        while let Some(data) = rx.recv().await {
+        while let Some(mut data) = rx.recv().await {
+            // Send what has already piled up as one message: a command that
+            // prints a lot then costs the UI a few large writes, not thousands.
+            while data.len() < MAX_BATCH {
+                match rx.try_recv() {
+                    Ok(more) => data.extend_from_slice(&more),
+                    Err(_) => break,
+                }
+            }
             if sink.add(data).is_err() {
                 break;
             }

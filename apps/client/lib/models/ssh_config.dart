@@ -8,7 +8,9 @@ List<Host> parseSshConfig(String text, {required String Function() newId}) {
   for (final raw in text.split('\n')) {
     final line = raw.trim();
     if (line.isEmpty || line.startsWith('#')) continue;
-    final m = RegExp(r'^(\S+)\s*[=\s]\s*(.+)$').firstMatch(line);
+    // `Key value` or `Key=value`. Keywords are plain words, so an `=` inside
+    // the value (LocalForward=8080 localhost:80) stays in the value.
+    final m = RegExp(r'^(\w+)(?:\s*=\s*|\s+)(.+)$').firstMatch(line);
     if (m == null) continue;
     final key = m.group(1)!.toLowerCase();
     final value = m.group(2)!.trim().replaceAll('"', '');
@@ -35,7 +37,8 @@ List<Host> parseSshConfig(String text, {required String Function() newId}) {
       case 'user':
         current?.username = value;
       case 'port':
-        current?.port = int.tryParse(value) ?? 22;
+        final port = int.tryParse(value);
+        if (port != null && port > 0 && port < 65536) current?.port = port;
       case 'identityfile':
         current
           ?..auth = AuthMethod.key

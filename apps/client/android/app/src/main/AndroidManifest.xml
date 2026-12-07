@@ -1,8 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- SSH and sync. Debug builds get this from their own manifest; release
+         builds need it here or every connection fails. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- No Auto Backup: hosts stay on the device unless sync is on (see
+         docs/PRIVACY.md), and keychain data restored onto another device
+         can't be decrypted there. -->
     <application
-        android:label="burrow"
+        android:label="Burrow"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"
