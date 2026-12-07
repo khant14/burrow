@@ -31,12 +31,23 @@ fn e(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
-pub async fn sync_register(server: String, email: String, password: String) -> Result<SyncAccount, String> {
-    core::register(&server, &email, &password).await.map(to_dart).map_err(e)
+/// `invite` is for a server that only takes new accounts with a code.
+pub async fn sync_register(
+    server: String,
+    email: String,
+    password: String,
+    invite: Option<String>,
+) -> Result<SyncAccount, String> {
+    core::register(&server, &email, &password, invite.as_deref()).await.map(to_dart).map_err(e)
 }
 
 pub async fn sync_login(server: String, email: String, password: String) -> Result<SyncAccount, String> {
     core::login(&server, &email, &password).await.map(to_dart).map_err(e)
+}
+
+/// Ends this device's sign-in on the server.
+pub async fn sync_logout(server: String, token: String) -> Result<(), String> {
+    core::logout(&server, &token).await.map_err(e)
 }
 
 pub async fn sync_delete_account(server: String, token: String) -> Result<(), String> {

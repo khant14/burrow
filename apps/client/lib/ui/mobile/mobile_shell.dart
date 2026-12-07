@@ -28,6 +28,7 @@ class _MobileShellState extends State<MobileShell> {
     final ws = Scope.of(context).workspace;
     ws.askPassword = (h) => askPassword(context, h.label);
     ws.askPassphrase = (h) => askPassphrase(context, h.label);
+    ws.askHostKey = (h, key) => askTrustHostKey(context, h.label, key);
   }
 
   Future<void> _open(Host h) async {

@@ -42,6 +42,7 @@ class _DesktopShellState extends State<DesktopShell> {
     super.didChangeDependencies();
     ws.askPassword = (h) => askPassword(context, h.label);
     ws.askPassphrase = (h) => askPassphrase(context, h.label);
+    ws.askHostKey = (h, key) => askTrustHostKey(context, h.label, key);
   }
 
   @override
@@ -981,17 +982,18 @@ class _EmptyState extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 26),
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            // Stacks when the window is too narrow for both side by side.
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 10,
+              runSpacing: 10,
               children: [
-                if (noHosts && AppState.canImportSshConfig) ...[
+                if (noHosts && AppState.canImportSshConfig)
                   OutlinedButton.icon(
                     onPressed: shell._import,
                     icon: const Icon(Icons.download_outlined, size: 16),
                     label: const Text('Import ~/.ssh/config'),
                   ),
-                  const SizedBox(width: 10),
-                ],
                 if (noHosts)
                   FilledButton.icon(
                     onPressed: () => editHost(context, compact: false),

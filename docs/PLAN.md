@@ -39,16 +39,18 @@ Rule: all logic (SSH, vault, crypto, sync) lives in Rust crates; Dart only does 
 1. User picks a master password. Client derives `KEK = Argon2id(password, salt)`.
 2. A random 256-bit **vault key** encrypts every item; vault key is stored on the server wrapped by the KEK.
 3. Login uses a separate derived auth key (or OPAQUE later) so the server never learns the password.
-4. Each item (host, key, snippet) is an encrypted blob `{id, kind, ciphertext, nonce, deleted, seq}`. Server stores and orders blobs only; metadata leak is limited to counts, kinds and timestamps.
+4. Each item (host, key, snippet) is an encrypted blob `{id, kind, ciphertext, nonce, deleted, seq}`. Server stores and orders blobs only; metadata leak is limited to counts, kinds and timestamps. Since format 2 the ciphertext also seals `kind` and `deleted` (with a format version `v`), and clients trust only those copies, so a server can't fake or undo a deletion.
 5. Sync: pull changes since cursor, push local changes, last-writer-wins per item (version vectors later). Tombstones for deletes.
 6. Team sharing (later): per-vault keys wrapped to each member's X25519 public key.
 7. Recovery key printed at signup; losing both password and recovery key means data loss (by design).
 
 ## Server API
-- `POST /v1/auth/register`, `POST /v1/auth/login` (returns bearer token)
-- `GET|PUT /v1/vault/key` (wrapped vault key)
+- `POST /v1/auth/register` (takes `invite` when the server needs a code), `POST /v1/auth/login` (both return a bearer token, rate limited per address), `POST /v1/auth/logout` (ends that token)
+- `GET|PUT /v1/vault/key` (wrapped vault key, set once)
 - `GET /v1/items?since=<cursor>`, `PUT /v1/items` (batch); WebSocket `/v1/events` for live updates (later)
-- Deploy: Docker image from `server/Dockerfile`; env `BURROW_DB`, `BURROW_ADDR`; TLS via reverse proxy.
+- `DELETE /v1/account` (the account and everything stored with it)
+- Tokens are stored as SHA-256 hashes and expire after `BURROW_TOKEN_DAYS` (90) without use.
+- Deploy: Docker image from `server/Dockerfile`; env `BURROW_DB`, `BURROW_ADDR`, `BURROW_SIGNUPS`, `BURROW_INVITE_CODE`, `BURROW_TOKEN_DAYS`, `BURROW_TRUST_PROXY` (see the README); TLS via reverse proxy.
 
 ## Platform notes
 - iOS/Android: background SSH sessions are limited by the OS; keep-alive via foreground service on Android, reconnect on resume on iOS.

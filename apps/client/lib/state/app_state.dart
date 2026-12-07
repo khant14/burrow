@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/host.dart';
+import 'host_keys.dart';
 import 'keys.dart';
 import '../src/rust/api/sync.dart';
 import '../models/ssh_config.dart';
@@ -17,7 +18,7 @@ String newId() {
 
 /// Hosts, snippets and preferences. Persisted as JSON in the app support dir.
 /// TODO(M2): move into the encrypted Rust vault.
-class AppState extends ChangeNotifier {
+class AppState extends ChangeNotifier implements HostKeyStore {
   AppState._(this._file);
 
   final File? _file;
@@ -38,6 +39,11 @@ class AppState extends ChangeNotifier {
 
   /// Whether hosts get periodic reachability checks (see HealthMonitor).
   bool healthChecks = true;
+
+  /// Server keys trusted on this device, by known_hosts name (see
+  /// [knownHostsName]), in OpenSSH format. Not synced: each device checks a
+  /// server's key for itself.
+  final Map<String, String> knownHosts = {};
 
   /// [path] overrides the store location (tests, or a second profile).
   static Future<AppState> load({String? path}) async {
@@ -101,6 +107,9 @@ class AppState extends ChangeNotifier {
     terminalThemeId = j['terminalTheme'] as String? ?? terminalThemeId;
     fontSize = (j['fontSize'] as num?)?.toDouble() ?? fontSize;
     healthChecks = j['healthChecks'] as bool? ?? healthChecks;
+    (j['knownHosts'] as Map<String, dynamic>? ?? const {}).forEach(
+      (name, key) => knownHosts[name] = key as String,
+    );
     final meta = j['syncMeta'] as Map<String, dynamic>? ?? const {};
     meta.forEach((id, v) {
       final m = v as Map<String, dynamic>;
@@ -134,6 +143,7 @@ class AppState extends ChangeNotifier {
             'terminalTheme': terminalThemeId,
             'fontSize': fontSize,
             'healthChecks': healthChecks,
+            'knownHosts': knownHosts,
             'syncMeta': {
               for (final e in syncMeta.entries)
                 e.key: {'u': e.value.updatedAt, 'd': e.value.dirty},
@@ -336,6 +346,16 @@ class AppState extends ChangeNotifier {
 
   void setHealthChecks(bool on) {
     healthChecks = on;
+    _save();
+  }
+
+  @override
+  String? hostKey(String host, int port) =>
+      knownHosts[knownHostsName(host, port)];
+
+  @override
+  void trustHostKey(String host, int port, String key) {
+    knownHosts[knownHostsName(host, port)] = key;
     _save();
   }
 }

@@ -9,14 +9,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `e`, `to_dart`
 
+/// `invite` is for a server that only takes new accounts with a code.
 Future<SyncAccount> syncRegister({
   required String server,
   required String email,
   required String password,
+  String? invite,
 }) => RustLib.instance.api.crateApiSyncSyncRegister(
   server: server,
   email: email,
   password: password,
+  invite: invite,
 );
 
 Future<SyncAccount> syncLogin({
@@ -28,6 +31,10 @@ Future<SyncAccount> syncLogin({
   email: email,
   password: password,
 );
+
+/// Ends this device's sign-in on the server.
+Future<void> syncLogout({required String server, required String token}) =>
+    RustLib.instance.api.crateApiSyncSyncLogout(server: server, token: token);
 
 Future<void> syncDeleteAccount({
   required String server,

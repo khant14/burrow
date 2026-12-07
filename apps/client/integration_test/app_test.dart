@@ -12,7 +12,14 @@ void main() {
   setUpAll(() async => await RustLib.init());
   testWidgets('starts on the empty state', (tester) async {
     final app = await AppState.load();
-    await tester.pumpWidget(BurrowApp(app: app, workspace: Workspace(), health: HealthMonitor(app), sync: SyncService(app, secrets: MemorySecrets(), auto: false)));
+    await tester.pumpWidget(
+      BurrowApp(
+        app: app,
+        workspace: Workspace(),
+        health: HealthMonitor(app),
+        sync: SyncService(app, secrets: MemorySecrets(), auto: false),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Add a host'), findsWidgets);
   });

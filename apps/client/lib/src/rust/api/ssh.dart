@@ -7,8 +7,13 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+// These functions are ignored because they are not marked as `pub`: `cost`
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<SshSession>>
 abstract class SshSession implements RustOpaqueInterface {
+  /// The terminal has written `bytes` of output, so more can come.
+  void ack({required int bytes});
+
   void close();
 
   /// Connects and opens a shell. Call `output()` once to receive terminal bytes.
@@ -22,12 +27,71 @@ abstract class SshSession implements RustOpaqueInterface {
     rows: rows,
   );
 
-  /// Terminal output. The stream ends when the shell exits.
+  /// Terminal output. The stream ends when the shell exits. Pass each
+  /// message's length to `ack` once the terminal has written it.
   Stream<Uint8List> output();
 
   void resize({required int cols, required int rows});
 
   void write({required List<int> data});
+}
+
+/// Why connecting failed.
+class ConnectError implements FrbException {
+  final String message;
+
+  /// Set when the server's key isn't trusted on this device: a first visit,
+  /// or a key that changed. Nothing was sent to the server.
+  final HostKey? hostKey;
+
+  const ConnectError({required this.message, this.hostKey});
+
+  @override
+  int get hashCode => message.hashCode ^ hostKey.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConnectError &&
+          runtimeType == other.runtimeType &&
+          message == other.message &&
+          hostKey == other.hostKey;
+}
+
+/// A server's key, for the user to check before trusting it.
+class HostKey {
+  /// OpenSSH format, to save once trusted.
+  final String key;
+
+  /// As `ssh-keygen -l` prints it: `SHA256:…`.
+  final String fingerprint;
+
+  /// ED25519, ECDSA, RSA.
+  final String kind;
+
+  /// A different key was trusted for this server before.
+  final bool changed;
+
+  const HostKey({
+    required this.key,
+    required this.fingerprint,
+    required this.kind,
+    required this.changed,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^ fingerprint.hashCode ^ kind.hashCode ^ changed.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HostKey &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          fingerprint == other.fingerprint &&
+          kind == other.kind &&
+          changed == other.changed;
 }
 
 class SshTarget {
@@ -43,6 +107,10 @@ class SshTarget {
   final String? keyPem;
   final String? keyPassphrase;
 
+  /// The server's key as trusted on an earlier visit, in OpenSSH format.
+  /// None on a first visit.
+  final String? hostKey;
+
   const SshTarget({
     required this.host,
     required this.port,
@@ -51,6 +119,7 @@ class SshTarget {
     this.keyPath,
     this.keyPem,
     this.keyPassphrase,
+    this.hostKey,
   });
 
   @override
@@ -61,7 +130,8 @@ class SshTarget {
       password.hashCode ^
       keyPath.hashCode ^
       keyPem.hashCode ^
-      keyPassphrase.hashCode;
+      keyPassphrase.hashCode ^
+      hostKey.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -74,5 +144,6 @@ class SshTarget {
           password == other.password &&
           keyPath == other.keyPath &&
           keyPem == other.keyPem &&
-          keyPassphrase == other.keyPassphrase;
+          keyPassphrase == other.keyPassphrase &&
+          hostKey == other.hostKey;
 }

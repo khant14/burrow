@@ -8,6 +8,7 @@ import 'package:xterm/xterm.dart';
 import '../models/host.dart';
 import '../src/rust/api/ssh.dart';
 import 'app_state.dart';
+import 'host_keys.dart';
 import 'keys.dart';
 
 enum SessionStatus { connecting, connected, closed, failed }
@@ -23,7 +24,13 @@ class ConnectProblem implements Exception {
 
 /// One SSH shell bound to one terminal buffer.
 class TerminalSession extends ChangeNotifier {
-  TerminalSession(this.host, this._password, {this.askPassphrase}) {
+  TerminalSession(
+    this.host,
+    this._password, {
+    this.askPassphrase,
+    this.askHostKey,
+    HostKeyStore? hostKeys,
+  }) : hostKeys = hostKeys ?? MemoryHostKeys() {
     terminal.onOutput = (data) =>
         _ssh?.write(data: utf8.encode(_applyCtrl(data)));
     terminal.onResize = (w, h, _, _) => _ssh?.resize(cols: w, rows: h);
@@ -36,6 +43,13 @@ class TerminalSession extends ChangeNotifier {
   /// Asks for the passphrase of a locked private key. Null when cancelled.
   final Future<String?> Function()? askPassphrase;
 
+  /// Asks whether to trust a server's key: on a first visit, or after it
+  /// changed. Without it, no new key is trusted.
+  final Future<bool> Function(HostKey key)? askHostKey;
+
+  /// Where trusted server keys are kept.
+  final HostKeyStore hostKeys;
+
   /// Kept in memory for this session, like the password, so reopening the
   /// tunnel doesn't ask again.
   String? _passphrase;
@@ -45,7 +59,7 @@ class TerminalSession extends ChangeNotifier {
   SessionStatus status = SessionStatus.connecting;
   String? error;
   SshSession? _ssh;
-  StreamSubscription<String>? _sub;
+  StreamSubscription<List<int>>? _sub;
   bool _dialing = false;
 
   Future<void> connect() async {
@@ -62,19 +76,26 @@ class TerminalSession extends ChangeNotifier {
       ssh.resize(cols: terminal.viewWidth, rows: terminal.viewHeight);
       _set(SessionStatus.connected);
       unawaited(_sub?.cancel());
-      _sub = ssh
-          .output()
-          .cast<List<int>>()
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .listen(
-            terminal.write,
-            onDone: () {
-              _ssh = null;
-              _set(SessionStatus.closed);
-            },
-          );
+      final text = const Utf8Decoder(allowMalformed: true)
+          .startChunkedConversion(_TerminalSink(terminal));
+      _sub = ssh.output().listen(
+        (bytes) {
+          try {
+            text.add(bytes);
+          } finally {
+            // Written, so the server may send more. Until then it waits,
+            // and a flood of output can't pile up in memory.
+            ssh.ack(bytes: bytes.length);
+          }
+        },
+        onDone: () {
+          text.close();
+          _ssh = null;
+          _set(SessionStatus.closed);
+        },
+      );
     } catch (e) {
-      error = friendlyError(e.toString());
+      error = e is ConnectProblem ? e.message : friendlyError('$e');
       _set(SessionStatus.failed);
     } finally {
       _dialing = false;
@@ -122,12 +143,30 @@ class TerminalSession extends ChangeNotifier {
             keyPath: keyPath,
             keyPem: pem,
             keyPassphrase: _passphrase,
+            hostKey: hostKeys.hostKey(host.hostname, host.port),
           ),
           cols: terminal.viewWidth,
           rows: terminal.viewHeight,
         );
-      } catch (e) {
-        final raw = e.toString();
+      } on ConnectError catch (e) {
+        final key = e.hostKey;
+        if (key != null) {
+          // Nothing was sent to the server yet.
+          final trusted = await askHostKey?.call(key) ?? false;
+          if (trusted) hostKeys.trustHostKey(host.hostname, host.port, key.key);
+          if (!trusted || _disposed) {
+            throw ConnectProblem(
+              key.changed
+                  ? "The server's key has changed since you last connected, so "
+                        'Burrow stopped before signing in. If you know why it '
+                        'changed, try again and trust the new key.'
+                  : "The server's key wasn't trusted, so Burrow stopped before "
+                        'signing in.',
+            );
+          }
+          continue;
+        }
+        final raw = e.message;
         if (raw.contains('key is encrypted')) {
           final p = await askPassphrase?.call();
           if (p == null || _disposed) {
@@ -144,7 +183,7 @@ class TerminalSession extends ChangeNotifier {
             "That passphrase didn't unlock the private key.",
           );
         }
-        rethrow;
+        throw ConnectProblem(friendlyError(raw));
       }
     }
   }
@@ -189,6 +228,18 @@ class TerminalSession extends ChangeNotifier {
 }
 
 /// A tab holds one or more panes split side by side.
+/// Writes decoded output into the terminal.
+class _TerminalSink implements Sink<String> {
+  _TerminalSink(this.terminal);
+  final Terminal terminal;
+
+  @override
+  void add(String data) => terminal.write(data);
+
+  @override
+  void close() {}
+}
+
 class WorkspaceTab {
   WorkspaceTab(TerminalSession first) : panes = [first];
   final List<TerminalSession> panes;
@@ -197,16 +248,25 @@ class WorkspaceTab {
 }
 
 typedef PasswordPrompt = Future<String?> Function(Host host);
+typedef HostKeyPrompt = Future<bool> Function(Host host, HostKey key);
 
 class Workspace extends ChangeNotifier {
+  Workspace({HostKeyStore? hostKeys}) : hostKeys = hostKeys ?? MemoryHostKeys();
+
   final List<WorkspaceTab> tabs = [];
   int activeIndex = 0;
+
+  /// Where trusted server keys are kept.
+  final HostKeyStore hostKeys;
 
   /// Set by the shell so the workspace can ask for a password.
   PasswordPrompt? askPassword;
 
   /// Set by the shell so a session can ask for a private key's passphrase.
   PasswordPrompt? askPassphrase;
+
+  /// Set by the shell so a session can ask whether to trust a server's key.
+  HostKeyPrompt? askHostKey;
 
   WorkspaceTab? get active => tabs.isEmpty ? null : tabs[activeIndex];
 
@@ -220,6 +280,8 @@ class Workspace extends ChangeNotifier {
       host,
       pw,
       askPassphrase: () async => await askPassphrase?.call(host),
+      askHostKey: (key) async => await askHostKey?.call(host, key) ?? false,
+      hostKeys: hostKeys,
     )..addListener(notifyListeners);
   }
 

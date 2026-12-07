@@ -58,11 +58,29 @@ pub struct RoundResult {
 /// Items per upload request.
 const PUSH_BATCH: usize = 200;
 
+/// The [`Sealed`] format this version writes.
+const FORMAT: u32 = 2;
+
 /// Plaintext inside each item's ciphertext.
+///
+/// Format 1 (no `v`) kept `kind` and `deleted` only outside the encryption,
+/// where the server could change them: mark any item deleted, and every
+/// device would drop it. From format 2 they're sealed in too. The copies
+/// outside stay, for the server and for older versions of Burrow.
 #[derive(Serialize, Deserialize)]
 struct Sealed {
+    #[serde(default = "first_format")]
+    v: u32,
     data: String,
     updated_at: i64,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    deleted: bool,
+}
+
+fn first_format() -> u32 {
+    1
 }
 
 pub fn normalize_email(email: &str) -> String {
@@ -156,6 +174,15 @@ async fn check(res: reqwest::Response) -> Result<reqwest::Response> {
     Err(match status {
         StatusCode::UNAUTHORIZED => anyhow!("Wrong email or password, or you were signed out."),
         StatusCode::CONFLICT => anyhow!("An account with that email already exists. Sign in instead."),
+        StatusCode::FORBIDDEN if body.contains("invite code needed") => {
+            anyhow!("This server needs an invite code to create an account.")
+        }
+        StatusCode::FORBIDDEN if body.contains("wrong invite code") => anyhow!("That invite code didn't work."),
+        StatusCode::FORBIDDEN if body.contains("sign-ups are closed") => {
+            anyhow!("This server isn't taking new accounts.")
+        }
+        StatusCode::TOO_MANY_REQUESTS => anyhow!("Too many tries. Wait a minute, then try again."),
+        StatusCode::SERVICE_UNAVAILABLE => anyhow!("The sync server is busy. Try again in a moment."),
         _ => anyhow!("Server error {status}: {body}"),
     })
 }
@@ -168,8 +195,9 @@ fn net(e: reqwest::Error) -> anyhow::Error {
     }
 }
 
-/// Creates an account and a fresh vault key.
-pub async fn register(server: &str, email: &str, password: &str) -> Result<Account> {
+/// Creates an account and a fresh vault key. `invite` is for a server that
+/// only takes new accounts with a code.
+pub async fn register(server: &str, email: &str, password: &str, invite: Option<&str>) -> Result<Account> {
     let server = normalize_server(server);
     let email = normalize_email(email);
     if password.chars().count() < 8 {
@@ -179,7 +207,11 @@ pub async fn register(server: &str, email: &str, password: &str) -> Result<Accou
     let c = http();
     let res = c
         .post(format!("{server}/v1/auth/register"))
-        .json(&Credentials { email: email.clone(), auth_key: d.auth_key })
+        .json(&Credentials {
+            email: email.clone(),
+            auth_key: d.auth_key,
+            invite: invite.map(str::trim).filter(|i| !i.is_empty()).map(Into::into),
+        })
         .send()
         .await
         .map_err(net)?;
@@ -227,7 +259,7 @@ pub async fn login(server: &str, email: &str, password: &str) -> Result<Account>
     let c = http();
     let res = c
         .post(format!("{server}/v1/auth/login"))
-        .json(&Credentials { email: email.clone(), auth_key: d.auth_key })
+        .json(&Credentials { email: email.clone(), auth_key: d.auth_key, invite: None })
         .send()
         .await
         .map_err(net)?;
@@ -245,6 +277,18 @@ pub async fn login(server: &str, email: &str, password: &str) -> Result<Account>
 }
 
 /// Deletes the account and everything stored for it on the server.
+/// Ends this device's sign-in on the server, so its token stops working.
+pub async fn logout(server: &str, token: &str) -> Result<()> {
+    let res = http()
+        .post(format!("{}/v1/auth/logout", normalize_server(server)))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(net)?;
+    check(res).await?;
+    Ok(())
+}
+
 pub async fn delete_account(server: &str, token: &str) -> Result<()> {
     let res = http()
         .delete(format!("{}/v1/account", normalize_server(server)))
@@ -289,18 +333,11 @@ pub async fn sync_round(account: &Account, cursor: i64, local: Vec<LocalItem>) -
     let mut unreadable: Option<i64> = None;
     let mut decoded = Vec::with_capacity(remote.len());
     for it in remote {
-        let Ok(s) = unseal(&key, &it) else {
-            unreadable = Some(unreadable.map_or(it.seq, |seq| seq.min(it.seq)));
-            continue;
-        };
-        decoded.push(LocalItem {
-            id: it.id,
-            kind: it.kind,
-            data: s.data,
-            updated_at: s.updated_at,
-            deleted: it.deleted,
-            dirty: false,
-        });
+        let seq = it.seq;
+        match read_item(&key, it) {
+            Some(item) => decoded.push(item),
+            None => unreadable = Some(unreadable.map_or(seq, |s| s.min(seq))),
+        }
     }
 
     let (apply, to_push) = merge(local, decoded);
@@ -308,8 +345,11 @@ pub async fn sync_round(account: &Account, cursor: i64, local: Vec<LocalItem>) -
     let mut items = Vec::with_capacity(to_push.len());
     for l in &to_push {
         let plain = serde_json::to_vec(&Sealed {
+            v: FORMAT,
             data: if l.deleted { String::new() } else { l.data.clone() },
             updated_at: l.updated_at,
+            kind: l.kind.clone(),
+            deleted: l.deleted,
         })?;
         let (ciphertext, nonce) = seal(&key, l.id.as_bytes(), &plain)?;
         items.push(Item { id: l.id.clone(), kind: l.kind.clone(), ciphertext, nonce, deleted: l.deleted, seq: 0 });
@@ -330,6 +370,21 @@ pub async fn sync_round(account: &Account, cursor: i64, local: Vec<LocalItem>) -
     // between are not skipped. Our own pushes come back once and merge as no-ops.
     let cursor = unreadable.map_or(since, |seq| seq - 1);
     Ok(RoundResult { apply, pushed, cursor })
+}
+
+/// Decrypts a pulled item. `None` when this device can't read it: damaged,
+/// or written by a newer version of Burrow.
+fn read_item(key: &[u8], it: Item) -> Option<LocalItem> {
+    let s = unseal(key, &it).ok().filter(|s| s.v <= FORMAT)?;
+    let (kind, deleted) = if s.v >= 2 {
+        (s.kind, s.deleted)
+    } else {
+        // Format 1 sealed a delete with no data, so the ciphertext rather
+        // than the server's flag says whether the item is gone. Its kind
+        // can't be checked.
+        (it.kind, s.data.is_empty())
+    };
+    Some(LocalItem { id: it.id, kind, data: s.data, updated_at: s.updated_at, deleted, dirty: false })
 }
 
 fn unseal(key: &[u8], it: &Item) -> Result<Sealed> {
@@ -399,6 +454,36 @@ mod tests {
 
     fn it(id: &str, data: &str, t: i64, deleted: bool, dirty: bool) -> LocalItem {
         LocalItem { id: id.into(), kind: "host".into(), data: data.into(), updated_at: t, deleted, dirty }
+    }
+
+    /// An item as the server hands it out: `sealed` encrypted, with
+    /// `kind` and `deleted` outside, where the server can change them.
+    fn pulled(key: &[u8], sealed: serde_json::Value, kind: &str, deleted: bool) -> Item {
+        let (ciphertext, nonce) = seal(key, b"a", sealed.to_string().as_bytes()).unwrap();
+        Item { id: "a".into(), kind: kind.into(), ciphertext, nonce, deleted, seq: 1 }
+    }
+
+    #[test]
+    fn the_server_cannot_delete_or_restore_items() {
+        let key = [3u8; 32];
+        let host = r#"{"id":"a"}"#;
+        // Format 2: what's sealed wins over what's outside.
+        let sealed = serde_json::json!({"v": 2, "data": host, "updated_at": 5, "kind": "host", "deleted": false});
+        let got = read_item(&key, pulled(&key, sealed, "snippet", true)).unwrap();
+        assert!(!got.deleted);
+        assert_eq!(got.kind, "host");
+        let sealed = serde_json::json!({"v": 2, "data": "", "updated_at": 6, "kind": "host", "deleted": true});
+        assert!(read_item(&key, pulled(&key, sealed, "host", false)).unwrap().deleted);
+
+        // Format 1: a delete is a sealed empty payload, whatever the flag says.
+        let legacy = serde_json::json!({"data": host, "updated_at": 5});
+        assert!(!read_item(&key, pulled(&key, legacy, "host", true)).unwrap().deleted);
+        let legacy = serde_json::json!({"data": "", "updated_at": 6});
+        assert!(read_item(&key, pulled(&key, legacy, "host", false)).unwrap().deleted);
+
+        // A newer format is left for a newer Burrow.
+        let newer = serde_json::json!({"v": 3, "data": host, "updated_at": 7});
+        assert!(read_item(&key, pulled(&key, newer, "host", false)).is_none());
     }
 
     #[test]

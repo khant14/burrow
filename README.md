@@ -51,9 +51,24 @@ cargo run -p burrow-server            # listens on :8080, stores burrow.db
 docker build -f server/Dockerfile -t burrow-server .
 docker run -p 8080:8080 -v burrow:/data burrow-server
 ```
-`BURROW_ADDR` (default `0.0.0.0:8080`) and `BURROW_DB` (default `burrow.db`; `/data/burrow.db` in the image) configure it. The image runs as an unprivileged user (uid 10001), so a bind-mounted data directory has to be writable by that user. Put it behind a TLS reverse proxy (Caddy, nginx) for real use.
+Environment variables configure it:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `BURROW_ADDR` | `0.0.0.0:8080` | Where to listen. |
+| `BURROW_DB` | `burrow.db` (`/data/burrow.db` in the image) | The SQLite database. |
+| `BURROW_SIGNUPS` | open | `closed` stops anyone creating an account. Set it once yours exists. |
+| `BURROW_INVITE_CODE` | none | New accounts need this code. The app asks for it when creating an account. |
+| `BURROW_TOKEN_DAYS` | `90` | A device that hasn't synced for this many days has to sign in again. |
+| `BURROW_TRUST_PROXY` | off | `1` behind a reverse proxy: limits sign-in attempts by the client address in `X-Forwarded-For`. Leave it off without a proxy, since clients could then fake that header. |
+
+For example, `docker run -p 8080:8080 -v burrow:/data -e BURROW_SIGNUPS=closed burrow-server`. The server won't start with a value it can't read, so a typo can't leave sign-ups open. The image runs as an unprivileged user (uid 10001), so a bind-mounted data directory has to be writable by that user. Put it behind a TLS reverse proxy (Caddy, nginx) for real use; the app warns when a server address would send your sign-in over plain http to another machine.
+
+Each address gets 10 sign-in or sign-up attempts, then one more every 6 seconds. Behind a proxy without `BURROW_TRUST_PROXY`, all clients share that allowance. Sign-in tokens are stored only as hashes, and signing out of a device ends its sign-in on the server.
 
 Then in the app open Settings > Sync, enter the server (`localhost:8080`, `192.168.1.5:8080`, or `https://sync.example.com`), and create an account or sign in. Sync is optional and end-to-end encrypted; your password never leaves the device and can't be reset. Signing out or deleting the account keeps hosts on the device. Hosts sync today; private keys and snippets stay local.
+
+Store builds (Android signing, Apple privacy manifests and export compliance) are covered in [docs/RELEASING.md](docs/RELEASING.md).
 
 Sync end-to-end test (real server, several app profiles):
 ```sh
@@ -62,4 +77,4 @@ cd apps/client && flutter test test/sync_e2e_test.dart
 ```
 
 ## Status
-Early days. Password (including keyboard-interactive) and key logins, passphrase-protected keys, tabs and split panes, and optional sync work. Jump hosts and port forwards are saved with a host but not used yet; Burrow refuses to connect to a host that has a jump host set rather than going around it. Host key checking is not done yet, so do not use it on untrusted networks.
+Early days. Password (including keyboard-interactive) and key logins, passphrase-protected keys, tabs and split panes, and optional sync work. Jump hosts and port forwards are saved with a host but not used yet; Burrow refuses to connect to a host that has a jump host set rather than going around it. Server keys are checked like OpenSSH does: Burrow shows a new server's fingerprint before signing in, saves it once you trust it, and stops with a warning if it ever changes. Trusted keys stay on each device and aren't synced.
