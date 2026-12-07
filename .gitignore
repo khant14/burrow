@@ -22,6 +22,12 @@ dist/
 *.key
 id_rsa*
 id_ed25519*
+# Release signing (docs/RELEASING.md)
+key.properties
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
 
 # OS / editor
 .DS_Store

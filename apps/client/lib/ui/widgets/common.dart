@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../src/rust/api/ssh.dart';
 import '../../state/app_state.dart';
 import '../../state/health.dart';
 import '../../state/sync.dart';
@@ -389,6 +390,84 @@ Future<String?> askPassphrase(BuildContext context, String host) => askSecret(
       'it for this session only.',
   hint: 'Passphrase',
 );
+
+/// Shows a server's key before Burrow signs in to it: on a first visit, or
+/// when it has changed. True means trust it.
+Future<bool> askTrustHostKey(
+  BuildContext context,
+  String name,
+  HostKey key,
+) async {
+  final ok = await showFadeDialog<bool>(context, (ctx) {
+    final c = ctx.c;
+    final mono = TextStyle(fontFamily: kMono, fontSize: 12, color: c.text);
+    return dialogCard(
+      ctx,
+      width: 440,
+      children: [
+        Heading(
+          key.changed ? "$name's key has changed" : 'First visit to $name',
+          size: 20,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          key.changed
+              ? 'The server answered with a different key than last time. '
+                    'Someone may be intercepting the connection, or the server '
+                    'was reinstalled or given new keys. Only trust the new key '
+                    'if you know why it changed.'
+              : "This device hasn't connected to this server before. To be "
+                    "sure it's yours, check that the fingerprint below matches "
+                    'what the server prints for:',
+          style: TextStyle(fontSize: 12.5, color: c.muted),
+        ),
+        if (!key.changed) ...[
+          const SizedBox(height: 6),
+          SelectableText(
+            'ssh-keygen -lf /etc/ssh/ssh_host_${key.kind.toLowerCase()}_key.pub',
+            style: mono.copyWith(color: c.muted),
+          ),
+        ],
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.bg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: key.changed ? c.danger : c.border),
+          ),
+          child: SelectableText('${key.kind}  ${key.fingerprint}', style: mono),
+        ),
+        const SizedBox(height: 18),
+        OverflowBar(
+          alignment: MainAxisAlignment.end,
+          overflowAlignment: OverflowBarAlignment.end,
+          spacing: 8,
+          overflowSpacing: 8,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: key.changed
+                  ? FilledButton.styleFrom(
+                      backgroundColor: c.danger,
+                      foregroundColor: Colors.white,
+                    )
+                  : null,
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(
+                key.changed ? 'Trust the new key' : 'Trust and connect',
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  });
+  return ok ?? false;
+}
 
 /// Inline server health: latency and a tiny history, or "unreachable".
 class HealthBadge extends StatelessWidget {

@@ -70,7 +70,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1642160524;
+  int get rustContentHash => -1605762768;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -82,6 +82,8 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
+  void crateApiSshSshSessionAck({required SshSession that, required int bytes});
+
   void crateApiSshSshSessionClose({required SshSession that});
 
   Future<SshSession> crateApiSshSshSessionConnect({
@@ -116,10 +118,16 @@ abstract class RustLibApi extends BaseApi {
     required String password,
   });
 
+  Future<void> crateApiSyncSyncLogout({
+    required String server,
+    required String token,
+  });
+
   Future<SyncAccount> crateApiSyncSyncRegister({
     required String server,
     required String email,
     required String password,
+    String? invite,
   });
 
   Future<SyncRound> crateApiSyncSyncRound({
@@ -146,6 +154,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
+  void crateApiSshSshSessionAck({
+    required SshSession that,
+    required int bytes,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSshSession(
+            that,
+            serializer,
+          );
+          sse_encode_u_32(bytes, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiSshSshSessionAckConstMeta,
+        argValues: [that, bytes],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSshSshSessionAckConstMeta => const TaskConstMeta(
+    debugName: "SshSession_ack",
+    argNames: ["that", "bytes"],
+  );
+
+  @override
   void crateApiSshSshSessionClose({required SshSession that}) {
     return handler.executeSync(
       SyncTask(
@@ -155,7 +195,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -187,14 +227,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: 3,
             port: port_,
           );
         },
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSshSession,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_connect_error,
         ),
         constMeta: kCrateApiSshSshSessionConnectConstMeta,
         argValues: [target, cols, rows],
@@ -225,7 +265,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 3,
+              funcId: 4,
               port: port_,
             );
           },
@@ -264,7 +304,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_u_32(cols, serializer);
           sse_encode_u_32(rows, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -297,7 +337,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_list_prim_u_8_loose(data, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -324,7 +364,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 7,
             port: port_,
           );
         },
@@ -356,7 +396,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 8,
             port: port_,
           );
         },
@@ -393,7 +433,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -414,10 +454,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<void> crateApiSyncSyncLogout({
+    required String server,
+    required String token,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(server, serializer);
+          sse_encode_String(token, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSyncSyncLogoutConstMeta,
+        argValues: [server, token],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncSyncLogoutConstMeta => const TaskConstMeta(
+    debugName: "sync_logout",
+    argNames: ["server", "token"],
+  );
+
+  @override
   Future<SyncAccount> crateApiSyncSyncRegister({
     required String server,
     required String email,
     required String password,
+    String? invite,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -426,10 +501,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(server, serializer);
           sse_encode_String(email, serializer);
           sse_encode_String(password, serializer);
+          sse_encode_opt_String(invite, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 11,
             port: port_,
           );
         },
@@ -438,7 +514,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiSyncSyncRegisterConstMeta,
-        argValues: [server, email, password],
+        argValues: [server, email, password, invite],
         apiImpl: this,
       ),
     );
@@ -446,7 +522,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiSyncSyncRegisterConstMeta => const TaskConstMeta(
     debugName: "sync_register",
-    argNames: ["server", "email", "password"],
+    argNames: ["server", "email", "password", "invite"],
   );
 
   @override
@@ -465,7 +541,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 12,
             port: port_,
           );
         },
@@ -547,6 +623,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HostKey dco_decode_box_autoadd_host_key(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_host_key(raw);
+  }
+
+  @protected
   SshTarget dco_decode_box_autoadd_ssh_target(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_ssh_target(raw);
@@ -556,6 +638,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SyncAccount dco_decode_box_autoadd_sync_account(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_sync_account(raw);
+  }
+
+  @protected
+  ConnectError dco_decode_connect_error(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ConnectError(
+      message: dco_decode_String(arr[0]),
+      hostKey: dco_decode_opt_box_autoadd_host_key(arr[1]),
+    );
+  }
+
+  @protected
+  HostKey dco_decode_host_key(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return HostKey(
+      key: dco_decode_String(arr[0]),
+      fingerprint: dco_decode_String(arr[1]),
+      kind: dco_decode_String(arr[2]),
+      changed: dco_decode_bool(arr[3]),
+    );
   }
 
   @protected
@@ -595,11 +703,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HostKey? dco_decode_opt_box_autoadd_host_key(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_host_key(raw);
+  }
+
+  @protected
   SshTarget dco_decode_ssh_target(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return SshTarget(
       host: dco_decode_String(arr[0]),
       port: dco_decode_u_16(arr[1]),
@@ -608,6 +722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       keyPath: dco_decode_opt_String(arr[4]),
       keyPem: dco_decode_opt_String(arr[5]),
       keyPassphrase: dco_decode_opt_String(arr[6]),
+      hostKey: dco_decode_opt_String(arr[7]),
     );
   }
 
@@ -749,6 +864,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HostKey sse_decode_box_autoadd_host_key(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_host_key(deserializer));
+  }
+
+  @protected
   SshTarget sse_decode_box_autoadd_ssh_target(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_ssh_target(deserializer));
@@ -760,6 +881,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_sync_account(deserializer));
+  }
+
+  @protected
+  ConnectError sse_decode_connect_error(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_message = sse_decode_String(deserializer);
+    var var_hostKey = sse_decode_opt_box_autoadd_host_key(deserializer);
+    return ConnectError(message: var_message, hostKey: var_hostKey);
+  }
+
+  @protected
+  HostKey sse_decode_host_key(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_key = sse_decode_String(deserializer);
+    var var_fingerprint = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_changed = sse_decode_bool(deserializer);
+    return HostKey(
+      key: var_key,
+      fingerprint: var_fingerprint,
+      kind: var_kind,
+      changed: var_changed,
+    );
   }
 
   @protected
@@ -818,6 +962,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HostKey? sse_decode_opt_box_autoadd_host_key(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_host_key(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   SshTarget sse_decode_ssh_target(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_host = sse_decode_String(deserializer);
@@ -827,6 +982,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_keyPath = sse_decode_opt_String(deserializer);
     var var_keyPem = sse_decode_opt_String(deserializer);
     var var_keyPassphrase = sse_decode_opt_String(deserializer);
+    var var_hostKey = sse_decode_opt_String(deserializer);
     return SshTarget(
       host: var_host,
       port: var_port,
@@ -835,6 +991,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       keyPath: var_keyPath,
       keyPem: var_keyPem,
       keyPassphrase: var_keyPassphrase,
+      hostKey: var_hostKey,
     );
   }
 
@@ -994,6 +1151,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_host_key(HostKey self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_host_key(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_ssh_target(
     SshTarget self,
     SseSerializer serializer,
@@ -1009,6 +1172,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_sync_account(self, serializer);
+  }
+
+  @protected
+  void sse_encode_connect_error(ConnectError self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.message, serializer);
+    sse_encode_opt_box_autoadd_host_key(self.hostKey, serializer);
+  }
+
+  @protected
+  void sse_encode_host_key(HostKey self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.key, serializer);
+    sse_encode_String(self.fingerprint, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_bool(self.changed, serializer);
   }
 
   @protected
@@ -1071,6 +1250,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_host_key(
+    HostKey? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_host_key(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_ssh_target(SshTarget self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.host, serializer);
@@ -1080,6 +1272,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.keyPath, serializer);
     sse_encode_opt_String(self.keyPem, serializer);
     sse_encode_opt_String(self.keyPassphrase, serializer);
+    sse_encode_opt_String(self.hostKey, serializer);
   }
 
   @protected
@@ -1165,9 +1358,14 @@ class SshSessionImpl extends RustOpaque implements SshSession {
         RustLib.instance.api.rust_arc_decrement_strong_count_SshSessionPtr,
   );
 
+  /// The terminal has written `bytes` of output, so more can come.
+  void ack({required int bytes}) =>
+      RustLib.instance.api.crateApiSshSshSessionAck(that: this, bytes: bytes);
+
   void close() => RustLib.instance.api.crateApiSshSshSessionClose(that: this);
 
-  /// Terminal output. The stream ends when the shell exits.
+  /// Terminal output. The stream ends when the shell exits. Pass each
+  /// message's length to `ack` once the terminal has written it.
   Stream<Uint8List> output() =>
       RustLib.instance.api.crateApiSshSshSessionOutput(that: this);
 

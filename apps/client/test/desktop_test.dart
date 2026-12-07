@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:burrow/main.dart';
 import 'package:burrow/models/host.dart';
+import 'package:burrow/src/rust/api/ssh.dart';
 import 'package:burrow/state/app_state.dart';
 import 'package:burrow/state/health.dart';
 import 'package:burrow/state/sync.dart';
@@ -54,6 +55,18 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('the welcome screen fits the narrowest wide window', (
+    tester,
+  ) async {
+    await pumpApp(tester, []);
+    // Just above where the phone layout takes over, with the sidebar open.
+    tester.view.physicalSize = const Size(700, 600);
+    await tester.pumpAndSettle();
+    expect(find.text('Make yourself at home'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('removing a host asks first', (tester) async {
     final app = await pumpApp(tester, [
@@ -185,6 +198,37 @@ void main() {
     await tester.tapAt(tester.getCenter(closes.first));
     await tester.pumpAndSettle();
     expect(ws.tabs.single.active.host.label, 'beta');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a server key is shown before it is trusted', (tester) async {
+    await pumpApp(tester, []);
+    final ctx = tester.element(find.byType(Scaffold).first);
+    HostKey key({required bool changed}) => HostKey(
+      key: 'ssh-ed25519 AAAA',
+      fingerprint: 'SHA256:abc',
+      kind: 'ED25519',
+      changed: changed,
+    );
+
+    final first = askTrustHostKey(ctx, 'web', key(changed: false));
+    await tester.pumpAndSettle();
+    expect(find.text('ED25519  SHA256:abc'), findsOneWidget);
+    expect(
+      find.text('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Trust and connect'));
+    await tester.pumpAndSettle();
+    expect(await first, isTrue);
+
+    final changed = askTrustHostKey(ctx, 'web', key(changed: true));
+    await tester.pumpAndSettle();
+    expect(find.text("web's key has changed"), findsOneWidget);
+    expect(find.text('Trust the new key'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await changed, isFalse);
     await tester.pumpWidget(const SizedBox());
   });
 

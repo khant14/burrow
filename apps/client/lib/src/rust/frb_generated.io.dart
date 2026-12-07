@@ -59,10 +59,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  HostKey dco_decode_box_autoadd_host_key(dynamic raw);
+
+  @protected
   SshTarget dco_decode_box_autoadd_ssh_target(dynamic raw);
 
   @protected
   SyncAccount dco_decode_box_autoadd_sync_account(dynamic raw);
+
+  @protected
+  ConnectError dco_decode_connect_error(dynamic raw);
+
+  @protected
+  HostKey dco_decode_host_key(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
@@ -81,6 +90,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  HostKey? dco_decode_opt_box_autoadd_host_key(dynamic raw);
 
   @protected
   SshTarget dco_decode_ssh_target(dynamic raw);
@@ -142,10 +154,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  HostKey sse_decode_box_autoadd_host_key(SseDeserializer deserializer);
+
+  @protected
   SshTarget sse_decode_box_autoadd_ssh_target(SseDeserializer deserializer);
 
   @protected
   SyncAccount sse_decode_box_autoadd_sync_account(SseDeserializer deserializer);
+
+  @protected
+  ConnectError sse_decode_connect_error(SseDeserializer deserializer);
+
+  @protected
+  HostKey sse_decode_host_key(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
@@ -164,6 +185,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  HostKey? sse_decode_opt_box_autoadd_host_key(SseDeserializer deserializer);
 
   @protected
   SshTarget sse_decode_ssh_target(SseDeserializer deserializer);
@@ -235,6 +259,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_host_key(HostKey self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_ssh_target(
     SshTarget self,
     SseSerializer serializer,
@@ -245,6 +272,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SyncAccount self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_connect_error(ConnectError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_host_key(HostKey self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
@@ -266,6 +299,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_host_key(
+    HostKey? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ssh_target(SshTarget self, SseSerializer serializer);

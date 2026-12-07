@@ -154,6 +154,8 @@ class _SignInDialogState extends State<_SignInDialog> {
   final _server = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
+  final _invite = TextEditingController();
+  final _inviteFocus = FocusNode();
   bool _create = false;
   bool _busy = false;
   String? _error;
@@ -163,6 +165,8 @@ class _SignInDialogState extends State<_SignInDialog> {
     _server.dispose();
     _email.dispose();
     _password.dispose();
+    _invite.dispose();
+    _inviteFocus.dispose();
     super.dispose();
   }
 
@@ -185,6 +189,7 @@ class _SignInDialogState extends State<_SignInDialog> {
         email: _email.text,
         password: _password.text,
         create: _create,
+        invite: _create ? _invite.text : null,
       );
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -221,7 +226,31 @@ class _SignInDialogState extends State<_SignInDialog> {
             labelText: 'Server',
             hintText: 'localhost:8080 or https://sync.example.com',
           ),
+          // For the warning below.
+          onChanged: (_) => setState(() {}),
         ),
+        if (sendsInTheClear(_server.text)) ...[
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(Icons.lock_open, size: 14, color: c.danger),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  "This server isn't using https. Your hosts stay encrypted, "
+                  'but anyone on the network could see your email and use '
+                  'your sync account. Use https, or reach the server over a '
+                  'VPN like Tailscale.',
+                  style: TextStyle(fontSize: 12, color: c.muted),
+                ),
+              ),
+            ],
+          ),
+        ],
         gap,
         TextField(
           controller: _email,
@@ -241,8 +270,24 @@ class _SignInDialogState extends State<_SignInDialog> {
             labelText: 'Password',
             helperText: _create ? 'At least 8 characters' : null,
           ),
-          onSubmitted: (_) => _submit(),
+          textInputAction: _create
+              ? TextInputAction.next
+              : TextInputAction.done,
+          onSubmitted: (_) => _create ? _inviteFocus.requestFocus() : _submit(),
         ),
+        if (_create) ...[
+          gap,
+          TextField(
+            controller: _invite,
+            focusNode: _inviteFocus,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'Invite code',
+              helperText: 'Only if the server asks for one',
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
         if (_error != null) ...[
           const SizedBox(height: 10),
           Text(_error!, style: TextStyle(fontSize: 12, color: c.danger)),

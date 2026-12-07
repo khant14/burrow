@@ -1,8 +1,27 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Release signing. android/key.properties names the upload keystore:
+//   storeFile=/absolute/path/to/upload-keystore.jks (or relative to android/app)
+//   storePassword=...
+//   keyAlias=upload
+//   keyPassword=...
+// Never commit either file (both are in .gitignore). Without it, release
+// builds are signed with the debug key: fine for `flutter run --release`,
+// refused by Google Play. See docs/RELEASING.md.
+val keystoreFile = rootProject.file("key.properties")
+val keystore = Properties().apply {
+    if (keystoreFile.exists()) keystoreFile.inputStream().use { load(it) }
+}
+
+fun keystoreValue(name: String): String =
+    keystore.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: throw GradleException("android/key.properties has no $name")
 
 android {
     namespace = "net.burrow.burrow"
@@ -29,11 +48,22 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (keystoreFile.exists()) {
+            create("release") {
+                storeFile = file(keystoreValue("storeFile"))
+                storePassword = keystoreValue("storePassword")
+                keyAlias = keystoreValue("keyAlias")
+                keyPassword = keystoreValue("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(
+                if (keystoreFile.exists()) "release" else "debug",
+            )
         }
     }
 }
@@ -46,4 +76,13 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+gradle.taskGraph.whenReady {
+    if (!keystoreFile.exists() && allTasks.any { it.name.contains("Release") }) {
+        logger.warn(
+            "Warning: android/key.properties is missing, so this release build " +
+                "is signed with the debug key and can't be published.",
+        )
+    }
 }

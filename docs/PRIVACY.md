@@ -24,7 +24,7 @@ Burrow connects only to the servers you add, using SSH. To show whether a server
 
 Sync is off unless you turn it on in Settings, and Burrow works fully without it. It talks only to a sync server you choose, usually one you run yourself. Before anything is uploaded, hosts are encrypted on your device with a key derived from your sync password, so the server stores only ciphertext plus your email, item counts and timestamps. Your password never leaves the device. Private keys and passwords are not synced.
 
-Signing out stops syncing and keeps your hosts on the device. **Delete account** in Settings permanently deletes the account and everything stored with it on the server; hosts on your devices are kept. Anyone running a sync server is responsible for that server.
+Signing out stops syncing, ends that device's sign-in on the server, and keeps your hosts on the device. **Delete account** in Settings permanently deletes the account and everything stored with it on the server; hosts on your devices are kept. Anyone running a sync server is responsible for that server.
 
 ## Contact
 

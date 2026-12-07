@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
@@ -114,14 +115,21 @@ class SyncService extends ChangeNotifier {
   }
 
   /// Signs in, or creates an account when [create] is true, then syncs.
+  /// [invite] is for a server that only takes new accounts with a code.
   Future<void> signIn({
     required String server,
     required String email,
     required String password,
     bool create = false,
+    String? invite,
   }) async {
     final a = create
-        ? await syncRegister(server: server, email: email, password: password)
+        ? await syncRegister(
+            server: server,
+            email: email,
+            password: password,
+            invite: invite,
+          )
         : await syncLogin(server: server, email: email, password: password);
     await _secrets.write(_kToken, a.token);
     await _secrets.write(_kVault, a.vaultKey);
@@ -211,8 +219,23 @@ class SyncService extends ChangeNotifier {
     _debounce = Timer(const Duration(seconds: 2), syncNow);
   }
 
-  /// Stops syncing on this device. Hosts stay here and on the server.
+  /// Stops syncing on this device. Hosts stay here and on the server, and
+  /// the server is told to stop accepting this device's sign-in.
   Future<void> signOut() async {
+    final a = _account;
+    await _stop();
+    if (a == null) return;
+    // After the sign-out has shown, and best effort: it works offline too,
+    // and an unused sign-in expires on the server by itself.
+    try {
+      await syncLogout(
+        server: a.server,
+        token: a.token,
+      ).timeout(const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
+  Future<void> _stop() async {
     _account = null;
     _debounce?.cancel();
     _periodic?.cancel();
@@ -230,7 +253,7 @@ class SyncService extends ChangeNotifier {
     final a = _account;
     if (a == null) return;
     await syncDeleteAccount(server: a.server, token: a.token);
-    await signOut();
+    await _stop();
   }
 
   @override
@@ -240,4 +263,43 @@ class SyncService extends ChangeNotifier {
     _periodic?.cancel();
     super.dispose();
   }
+}
+
+/// Whether syncing with [server] would cross the network without encryption.
+/// Follows how the address gets its scheme (`normalize_server` in the core
+/// crate): plain http when typed, or for a local name or private address
+/// typed without one. This device itself, and Tailscale (whose tunnel is
+/// encrypted already), are fine.
+bool sendsInTheClear(String server) {
+  final s = server.trim().toLowerCase();
+  if (s.isEmpty || s.startsWith('https://')) return false;
+  final typed = s.startsWith('http://');
+  if (!typed && !_getsHttp(s.split(RegExp('[/:]')).first)) return false;
+  final host = Uri.tryParse(typed ? s : 'http://$s')?.host ?? '';
+  final ip = InternetAddress.tryParse(host);
+  if (host == 'localhost' || (ip?.isLoopback ?? false)) return false;
+  return !(host.endsWith('.ts.net') || (ip != null && _tailscale(ip)));
+}
+
+/// Names and addresses given plain http when typed without a scheme.
+bool _getsHttp(String host) {
+  if (host == 'localhost' || host.endsWith('.local') || !host.contains('.')) {
+    return true;
+  }
+  final ip = InternetAddress.tryParse(host);
+  if (ip == null || ip.type != InternetAddressType.IPv4) return false;
+  final [a, b, _, _] = ip.rawAddress;
+  return a == 10 ||
+      a == 127 ||
+      (a == 172 && b >= 16 && b < 32) ||
+      (a == 192 && b == 168) ||
+      (a == 169 && b == 254) ||
+      _tailscale(ip);
+}
+
+/// 100.64.0.0/10, where Tailscale puts devices.
+bool _tailscale(InternetAddress ip) {
+  if (ip.type != InternetAddressType.IPv4) return false;
+  final [a, b, _, _] = ip.rawAddress;
+  return a == 100 && (b & 0xC0) == 64;
 }

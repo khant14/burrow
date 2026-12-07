@@ -21,7 +21,7 @@ Future<void> main() async {
   runApp(
     BurrowApp(
       app: app,
-      workspace: Workspace(),
+      workspace: Workspace(hostKeys: app),
       health: HealthMonitor(app),
       sync: sync,
     ),

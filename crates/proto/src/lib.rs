@@ -7,6 +7,9 @@ pub struct Credentials {
     pub email: String,
     /// Key derived on the client from the master password (never the password itself).
     pub auth_key: String,
+    /// Sign-up only: the code a server set with `BURROW_INVITE_CODE` asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,7 +28,8 @@ pub struct WrappedVaultKey {
 pub struct Item {
     pub id: String,
     pub kind: String,
-    /// Base64 XChaCha20-Poly1305 ciphertext. Empty when `deleted`.
+    /// Base64 XChaCha20-Poly1305 ciphertext. Clients seal `kind` and
+    /// `deleted` in it too and trust those copies, not the ones here.
     pub ciphertext: String,
     pub nonce: String,
     pub deleted: bool,

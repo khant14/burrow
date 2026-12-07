@@ -1,19 +1,20 @@
 //! Burrow's SSH sessions against an in-process russh server.
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use burrow_core::{Auth, ConnectOptions, Session};
+use burrow_core::{Auth, ConnectOptions, HostKeyError, Session};
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::{Cipher, Kdf, LineEnding};
-use russh::keys::PrivateKey;
+use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use russh::server::{self, Auth as Verdict, ChannelOpenHandle, Msg, Response, VerifiedPublicKey};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
-use tokio::time::timeout;
+use tokio::sync::mpsc::{channel, unbounded_channel, Receiver};
+use tokio::time::{sleep, timeout};
 
 const PASSWORD: &str = "open sesame";
 const BANNER: &[u8] = b"welcome\r\n";
@@ -28,6 +29,9 @@ const PAM: &str = "pam";
 const KEYED: &str = "keyed";
 const PASSPHRASE: &str = "burrow test passphrase";
 
+/// What typing `flood` makes the shell print.
+const FLOOD: usize = 24 << 20;
+
 fn user_key() -> PrivateKey {
     PrivateKey::from(Ed25519Keypair::from_seed(&[9; 32]))
 }
@@ -39,13 +43,35 @@ fn locked_key() -> String {
     locked.to_openssh(LineEnding::LF).unwrap().to_string()
 }
 
+/// The test server's host key.
+fn server_key() -> PrivateKey {
+    PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]))
+}
+
+/// The server's key as Burrow saves it once trusted.
+fn trusted() -> Option<String> {
+    Some(server_key().public_key().to_openssh().unwrap())
+}
+
+/// What a server has seen, for checking from the test.
+#[derive(Default)]
+struct Stats {
+    /// Sign-in attempts of any kind.
+    sign_ins: AtomicUsize,
+    /// Bytes of `flood` output the client has let through so far.
+    flooded: AtomicUsize,
+}
+
 /// A shell that echoes what it is sent.
-struct Echo;
+struct Echo {
+    stats: Arc<Stats>,
+}
 
 impl server::Handler for Echo {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Verdict, Self::Error> {
+        self.stats.sign_ins.fetch_add(1, Ordering::SeqCst);
         if user == PLAIN && password == PASSWORD {
             return Ok(Verdict::Accept);
         }
@@ -56,6 +82,7 @@ impl server::Handler for Echo {
     }
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Verdict, Self::Error> {
+        self.stats.sign_ins.fetch_add(1, Ordering::SeqCst);
         Ok(if user == KEYED && key.public_key == user_key().public_key() {
             Verdict::Accept
         } else {
@@ -69,6 +96,7 @@ impl server::Handler for Echo {
         _: &str,
         response: Option<Response<'a>>,
     ) -> Result<Verdict, Self::Error> {
+        self.stats.sign_ins.fetch_add(1, Ordering::SeqCst);
         if user != PAM {
             return Ok(Verdict::reject());
         }
@@ -107,6 +135,18 @@ impl server::Handler for Echo {
             session.data(channel, &b"logout\r\n"[..])?;
             session.eof(channel)?;
             session.close(channel)
+        } else if data == b"flood\r" {
+            // As fast as the client lets it: each send waits for window space.
+            let (handle, stats) = (session.handle(), self.stats.clone());
+            tokio::spawn(async move {
+                while stats.flooded.load(Ordering::SeqCst) < FLOOD {
+                    if handle.data(channel, vec![b'y'; 32 << 10]).await.is_err() {
+                        break;
+                    }
+                    stats.flooded.fetch_add(32 << 10, Ordering::SeqCst);
+                }
+            });
+            Ok(())
         } else {
             session.data(channel, data.to_vec())
         }
@@ -114,8 +154,12 @@ impl server::Handler for Echo {
 }
 
 async fn serve() -> u16 {
+    serve_with(Arc::default()).await
+}
+
+async fn serve_with(stats: Arc<Stats>) -> u16 {
     let config = Arc::new(server::Config {
-        keys: vec![PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]))],
+        keys: vec![server_key()],
         auth_rejection_time: Duration::ZERO,
         ..Default::default()
     });
@@ -124,8 +168,9 @@ async fn serve() -> u16 {
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let config = config.clone();
+            let echo = Echo { stats: stats.clone() };
             tokio::spawn(async move {
-                if let Ok(running) = server::run_stream(config, socket, Echo).await {
+                if let Ok(running) = server::run_stream(config, socket, echo).await {
                     let _ = running.await;
                 }
             });
@@ -169,19 +214,31 @@ async fn relay(to: u16) -> u16 {
     port
 }
 
-type Output = UnboundedReceiver<Option<Vec<u8>>>;
+type Output = Receiver<Vec<u8>>;
 
-async fn connect(port: u16, user: &str, password: &str) -> anyhow::Result<(Session, Output)> {
-    open("127.0.0.1", port, user, Auth::Password { password: password.into() }).await
+fn password(p: &str) -> Auth {
+    Auth::Password { password: p.into() }
+}
+
+async fn connect(port: u16, user: &str, pass: &str) -> anyhow::Result<(Session, Output)> {
+    open("127.0.0.1", port, user, password(pass)).await
 }
 
 async fn open(host: &str, port: u16, user: &str, auth: Auth) -> anyhow::Result<(Session, Output)> {
-    let opts = ConnectOptions { host: host.into(), port, username: user.into(), auth, cols: 80, rows: 24 };
-    let (tx, rx) = unbounded_channel();
-    let session = Session::connect(opts, move |chunk| {
-        let _ = tx.send(chunk);
-    })
-    .await?;
+    open_with(host, port, user, auth, trusted()).await
+}
+
+async fn open_with(
+    host: &str,
+    port: u16,
+    user: &str,
+    auth: Auth,
+    host_key: Option<String>,
+) -> anyhow::Result<(Session, Output)> {
+    let opts = ConnectOptions { host: host.into(), port, username: user.into(), auth, cols: 80, rows: 24, host_key };
+    // Small, as in the app, so a reader that falls behind holds the server back.
+    let (tx, rx) = channel(16);
+    let session = Session::connect(opts, tx).await?;
     Ok((session, rx))
 }
 
@@ -189,7 +246,7 @@ async fn open(host: &str, port: u16, user: &str, auth: Auth) -> anyhow::Result<(
 async fn read(out: &mut Output, n: usize) -> Vec<u8> {
     let mut got = Vec::new();
     while got.len() < n {
-        match out.recv().await.flatten() {
+        match out.recv().await {
             Some(chunk) => got.extend(chunk),
             None => break,
         }
@@ -200,6 +257,10 @@ async fn read(out: &mut Output, n: usize) -> Vec<u8> {
 /// Reads output until the shell ends.
 async fn read_to_end(out: &mut Output) -> Vec<u8> {
     read(out, usize::MAX).await
+}
+
+fn host_key_error(err: &anyhow::Error) -> &HostKeyError {
+    err.downcast_ref::<HostKeyError>().unwrap_or_else(|| panic!("not a host key error: {err:#}"))
 }
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -215,6 +276,46 @@ async fn password_login_falls_back_to_keyboard_interactive() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_visit_stops_before_signing_in() {
+    let stats = Arc::new(Stats::default());
+    let port = serve_with(stats.clone()).await;
+    let err = open_with("127.0.0.1", port, PLAIN, password(PASSWORD), None)
+        .await
+        .err()
+        .expect("a key nobody trusted yet must not be accepted");
+    let shown = host_key_error(&err);
+    assert!(!shown.changed);
+    assert_eq!(shown.kind, "ED25519");
+    let server = server_key().public_key().clone();
+    assert_eq!(shown.fingerprint, server.fingerprint(HashAlg::Sha256).to_string());
+    assert_eq!(PublicKey::from_openssh(&shown.key).unwrap().key_data(), server.key_data());
+    assert_eq!(stats.sign_ins.load(Ordering::SeqCst), 0, "the password went out");
+
+    // Once trusted, the key it showed lets the next visit in.
+    let (_session, mut out) =
+        open_with("127.0.0.1", port, PLAIN, password(PASSWORD), Some(shown.key.clone())).await.unwrap();
+    assert_eq!(timeout(LIMIT, read(&mut out, BANNER.len())).await.unwrap(), BANNER);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_host_key_is_refused() {
+    let stats = Arc::new(Stats::default());
+    let port = serve_with(stats.clone()).await;
+    let other = PrivateKey::from(Ed25519Keypair::from_seed(&[8; 32])).public_key().to_openssh().unwrap();
+    // A damaged saved key trusts nothing either.
+    for saved in [other, "not a key".to_owned()] {
+        let err = open_with("127.0.0.1", port, PLAIN, password(PASSWORD), Some(saved))
+            .await
+            .err()
+            .expect("a different key must not be accepted");
+        let shown = host_key_error(&err);
+        assert!(shown.changed);
+        assert_eq!(shown.key, server_key().public_key().to_openssh().unwrap());
+    }
+    assert_eq!(stats.sign_ins.load(Ordering::SeqCst), 0, "the password went out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn large_paste_into_an_echoing_shell_completes() {
     let port = relay(serve().await).await;
     let (session, mut out) = connect(port, PLAIN, PASSWORD).await.unwrap();
@@ -227,6 +328,32 @@ async fn large_paste_into_an_echoing_shell_completes() {
         .expect("paste stalled");
     assert_eq!(got.len(), BANNER.len() + paste.len());
     assert!(got[BANNER.len()..] == paste[..]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_reader_holds_the_server_back() {
+    let stats = Arc::new(Stats::default());
+    let port = serve_with(stats.clone()).await;
+    let (session, mut out) = connect(port, PLAIN, PASSWORD).await.unwrap();
+    assert_eq!(timeout(LIMIT, read(&mut out, BANNER.len())).await.unwrap(), BANNER);
+    session.write(b"flood\r".to_vec());
+
+    // Nothing reads the output for now. Wait for the server to stop getting
+    // anywhere: if nothing held it back, it would send the whole flood.
+    let mut sent = 0;
+    for _ in 0..60 {
+        sleep(Duration::from_millis(250)).await;
+        let now = stats.flooded.load(Ordering::SeqCst);
+        if now == sent && now > 0 {
+            break;
+        }
+        sent = now;
+    }
+    assert!(sent < FLOOD / 2, "the server got {sent} bytes ahead of a reader that wasn't reading");
+
+    // Reading lets the rest through.
+    let got = timeout(LIMIT, read(&mut out, FLOOD)).await.expect("the flood stalled");
+    assert_eq!(got.len(), FLOOD);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

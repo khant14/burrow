@@ -1,10 +1,13 @@
+use std::fmt;
 use std::future::pending;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{decode_secret_key, load_secret_key, PrivateKeyWithHashAlg};
+use russh::keys::ssh_key::public::KeyData;
+use russh::keys::ssh_key::Algorithm;
+use russh::keys::{decode_secret_key, load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, MethodKind};
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -37,6 +40,11 @@ pub struct ConnectOptions {
     pub auth: Auth,
     pub cols: u32,
     pub rows: u32,
+    /// The server's key as trusted on an earlier visit, in OpenSSH format
+    /// (`ssh-ed25519 AAAA…`). Without one, nothing is trusted: connecting
+    /// stops with a [`HostKeyError`] so the user can check the key first.
+    #[serde(default)]
+    pub host_key: Option<String>,
 }
 
 /// Input sent from the UI to a running shell.
@@ -46,17 +54,71 @@ pub enum Input {
     Close,
 }
 
-struct Client;
+/// The server answered with a key this device doesn't trust: a first visit,
+/// or a key that changed. Connecting stopped before signing in, so no
+/// password or key was offered to it.
+#[derive(Debug, Clone)]
+pub struct HostKeyError {
+    /// The key the server presented, in OpenSSH format, to save once trusted.
+    pub key: String,
+    /// As `ssh-keygen -l` prints it: `SHA256:…`.
+    pub fingerprint: String,
+    /// Key type as `ssh-keygen -l` names it: ED25519, ECDSA, RSA.
+    pub kind: String,
+    /// A different key was trusted for this server before.
+    pub changed: bool,
+}
+
+impl HostKeyError {
+    fn new(key: &KeyData, changed: bool) -> Self {
+        Self {
+            key: PublicKey::from(key.clone()).to_openssh().unwrap_or_default(),
+            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+            kind: match key.algorithm() {
+                Algorithm::Ed25519 => "ED25519".into(),
+                Algorithm::Ecdsa { .. } => "ECDSA".into(),
+                Algorithm::Rsa { .. } => "RSA".into(),
+                Algorithm::Dsa => "DSA".into(),
+                Algorithm::SkEd25519 => "ED25519-SK".into(),
+                Algorithm::SkEcdsaSha2NistP256 => "ECDSA-SK".into(),
+                other => other.as_str().to_owned(),
+            },
+            changed,
+        }
+    }
+}
+
+impl fmt::Display for HostKeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.changed {
+            write!(f, "the server's host key changed ({} {})", self.kind, self.fingerprint)
+        } else {
+            write!(f, "the server's host key isn't trusted yet ({} {})", self.kind, self.fingerprint)
+        }
+    }
+}
+
+impl std::error::Error for HostKeyError {}
+
+struct Client {
+    /// The only key accepted; none on a first visit.
+    trusted: Option<KeyData>,
+    /// The key the server presented, for the error when it isn't trusted.
+    presented: Arc<Mutex<Option<KeyData>>>,
+}
 
 impl client::Handler for Client {
     type Error = russh::Error;
 
-    // TODO(M2): verify against the vault's known_hosts instead of trusting every key.
-    async fn check_server_key(
-        &mut self,
-        _key: &russh::keys::PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        // A host certificate is pinned by the key inside it, as a plain key would be.
+        let key = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.key_data().clone(),
+            PublicKeyOrCertificate::Certificate(cert) => cert.public_key().clone(),
+        };
+        let ok = self.trusted.as_ref() == Some(&key);
+        *self.presented.lock().unwrap() = Some(key);
+        Ok(ok)
     }
 }
 
@@ -77,12 +139,11 @@ pub struct Session {
 }
 
 impl Session {
-    /// Connects, opens a PTY shell and calls `on_output` with every chunk the server sends.
-    /// `on_output(None)` is called once when the shell ends.
-    pub async fn connect<F>(opts: ConnectOptions, on_output: F) -> Result<Self>
-    where
-        F: FnMut(Option<Vec<u8>>) + Send + 'static,
-    {
+    /// Connects, opens a PTY shell and sends every chunk of output to
+    /// `output`, which closes when the shell ends. While `output` is full,
+    /// reading from the server waits, so a flood of output slows the server
+    /// down instead of piling up in memory.
+    pub async fn connect(opts: ConnectOptions, output: mpsc::Sender<Vec<u8>>) -> Result<Self> {
         // Read the key before dialing: a bad path or a missing passphrase is
         // reported at once, without waiting on the network.
         let key = match &opts.auth {
@@ -93,13 +154,28 @@ impl Session {
         .transpose()
         .context("could not load private key")?;
 
-        let mut handle: Handle<Client> = timeout(
-            CONNECT_TIMEOUT,
-            client::connect(Arc::new(config()), (opts.host.as_str(), opts.port), Client),
-        )
-        .await
-        .map_err(|_| anyhow!("connection timed out"))?
-        .context("connect failed")?;
+        // A saved key that no longer parses trusts nothing, like a changed one.
+        let saved = opts
+            .host_key
+            .as_deref()
+            .map(|k| PublicKey::from_openssh(k).ok().map(|k| k.key_data().clone()));
+        let trusted = saved.clone().flatten();
+        let presented = Arc::new(Mutex::new(None));
+        let client = Client { trusted: trusted.clone(), presented: presented.clone() };
+        let mut handle: Handle<Client> =
+            match timeout(CONNECT_TIMEOUT, client::connect(Arc::new(config()), (opts.host.as_str(), opts.port), client))
+                .await
+            {
+                Err(_) => bail!("connection timed out"),
+                Ok(Ok(handle)) => handle,
+                Ok(Err(e)) => {
+                    let presented = presented.lock().unwrap().take();
+                    if let Some(key) = presented.filter(|k| trusted.as_ref() != Some(k)) {
+                        return Err(HostKeyError::new(&key, saved.is_some()).into());
+                    }
+                    return Err(anyhow::Error::new(e).context("connect failed"));
+                }
+            };
 
         let ok = match (key, &opts.auth) {
             (Some(key), _) => {
@@ -123,7 +199,7 @@ impl Session {
         channel.request_shell(false).await?;
 
         let (tx, rx) = mpsc::unbounded_channel::<Input>();
-        tokio::spawn(pump(handle, channel, rx, on_output));
+        tokio::spawn(pump(handle, channel, rx, output));
         Ok(Self { input: tx })
     }
 
@@ -179,14 +255,12 @@ async fn password_auth(handle: &mut Handle<Client>, user: &str, password: &str) 
 }
 
 /// Moves bytes between the shell and the UI until either side ends the session.
-async fn pump<F>(
+async fn pump(
     handle: Handle<Client>,
     channel: Channel<client::Msg>,
     mut input: mpsc::UnboundedReceiver<Input>,
-    mut on_output: F,
-) where
-    F: FnMut(Option<Vec<u8>>) + Send + 'static,
-{
+    output: mpsc::Sender<Vec<u8>>,
+) {
     let (mut reader, writer) = channel.split();
     let writer = Arc::new(writer);
     // Keystrokes go out from their own task. Sending waits whenever the server's
@@ -204,21 +278,13 @@ async fn pump<F>(
         })
     };
 
-    let mut exited_at: Option<Instant> = None;
+    // Once the shell exits, its last output can still be on the way. Wait for
+    // the channel to close, or for the server to go quiet for EXIT_GRACE.
+    let mut quiet_by: Option<Instant> = None;
     loop {
         tokio::select! {
-            msg = reader.wait() => match msg {
-                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    on_output(Some(data.to_vec()));
-                }
-                // The shell is gone, but its last output can still be on the way.
-                Some(ChannelMsg::ExitStatus { .. }) | Some(ChannelMsg::ExitSignal { .. }) => {
-                    exited_at.get_or_insert_with(|| Instant::now() + EXIT_GRACE);
-                }
-                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
-                Some(_) => {}
-            },
-            () = until(exited_at) => break,
+            // Keystrokes first: during a flood of output, Ctrl+C still goes out.
+            biased;
             msg = input.recv() => match msg {
                 Some(Input::Data(data)) => {
                     let _ = keys.send(data);
@@ -228,11 +294,29 @@ async fn pump<F>(
                 }
                 Some(Input::Close) | None => break,
             },
+            msg = reader.wait() => match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    // Waits while the UI is behind. The server's window fills
+                    // meanwhile, and it stops sending until there's room.
+                    if output.send(data.to_vec()).await.is_err() {
+                        break;
+                    }
+                    if quiet_by.is_some() {
+                        quiet_by = Some(Instant::now() + EXIT_GRACE);
+                    }
+                }
+                Some(ChannelMsg::ExitStatus { .. }) | Some(ChannelMsg::ExitSignal { .. }) => {
+                    quiet_by.get_or_insert_with(|| Instant::now() + EXIT_GRACE);
+                }
+                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            },
+            () = until(quiet_by) => break,
         }
     }
     sender.abort();
     let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
-    on_output(None);
+    // Dropping `output` ends the stream for whoever reads it.
 }
 
 /// Resolves at `deadline`, or never when there is none.

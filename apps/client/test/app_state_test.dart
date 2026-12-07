@@ -139,6 +139,17 @@ void main() {
     expect(s.tombstones, {'gone': 7});
   });
 
+  test('trusted server keys are kept by address', () async {
+    final s = await AppState.load(path: path);
+    s.trustHostKey('Web.LAN', 22, 'ssh-ed25519 AAAA1');
+    s.trustHostKey('web.lan', 2222, 'ssh-ed25519 AAAA2');
+    final again = await AppState.load(path: path);
+    expect(again.knownHosts.keys, ['web.lan', '[web.lan]:2222']);
+    expect(again.hostKey('web.lan', 22), 'ssh-ed25519 AAAA1');
+    expect(again.hostKey('web.lan', 2222), 'ssh-ed25519 AAAA2');
+    expect(again.hostKey('web.lan', 2200), isNull);
+  });
+
   test('only a leading ~ or ~/ is the home directory', () {
     final home = expandHome('~');
     expect(expandHome('~/.ssh/id'), '$home/.ssh/id');
