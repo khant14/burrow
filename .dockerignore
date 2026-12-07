@@ -1,0 +1,8 @@
+# Only the Rust workspace is needed to build the server image.
+.git
+target
+docs
+apps/client/*
+!apps/client/rust
+apps/client/rust/target
+*.db

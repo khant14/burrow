@@ -12,7 +12,9 @@ Burrow has its own look, deliberately warm and earthy rather than the cool navy 
 - **Type:** Fraunces for headings, Inter for UI, JetBrains Mono in the terminal.
 - **Mark:** a tunnel entrance of nested arches on a ground line (`assets/icon/icon.png`, drawn in code by `BurrowMark`).
 - **Palette first:** "Where to?" (⌘K, Ctrl+Shift+K elsewhere) sits at the top and handles hosts, snippets, tabs, themes and settings. The sidebar of Burrows (host groups) hides with ⌘B.
-- **Signature details:** a tunnel animation while connecting, inline health per host (TCP round trip and a tiny history, checked every 20 s), arch-shaped tabs, and underground illustrations for empty states.
+- **Terminal keys:** Ctrl keys belong to the shell. Copy and paste are ⌘C and ⌘V on Apple devices, and Ctrl+Shift+C and Ctrl+Shift+V elsewhere (Shift+Insert pastes too).
+- **Signature details:** a tunnel animation while connecting, inline health per host (TCP round trip and a tiny history), arch-shaped tabs, and underground illustrations for empty states. Health is checked every couple of minutes while Burrow is on screen, less often for a host that's down, and never in the background. Each check shows up in the server's sshd log, so Settings can turn checks off.
+- **Touch:** long-press a host in the sidebar for its menu (right-click with a mouse).
 - **Voice:** friendly but clear. Buttons say exactly what they do.
 - **Mobile:** Burrows list with health, "Where to?" search at the bottom for thumbs, full-screen terminal with a key bar (esc, sticky ctrl, tab, arrows, symbols).
 
@@ -49,7 +51,7 @@ cargo run -p burrow-server            # listens on :8080, stores burrow.db
 docker build -f server/Dockerfile -t burrow-server .
 docker run -p 8080:8080 -v burrow:/data burrow-server
 ```
-Put it behind a TLS reverse proxy (Caddy, nginx) for real use.
+`BURROW_ADDR` (default `0.0.0.0:8080`) and `BURROW_DB` (default `burrow.db`; `/data/burrow.db` in the image) configure it. The image runs as an unprivileged user (uid 10001), so a bind-mounted data directory has to be writable by that user. Put it behind a TLS reverse proxy (Caddy, nginx) for real use.
 
 Then in the app open Settings > Sync, enter the server (`localhost:8080`, `192.168.1.5:8080`, or `https://sync.example.com`), and create an account or sign in. Sync is optional and end-to-end encrypted; your password never leaves the device and can't be reset. Signing out or deleting the account keeps hosts on the device. Hosts sync today; private keys and snippets stay local.
 
@@ -60,4 +62,4 @@ cd apps/client && flutter test test/sync_e2e_test.dart
 ```
 
 ## Status
-Early scaffold: single connection with password or key. Host key checking is not done yet, so do not use it on untrusted networks.
+Early days. Password (including keyboard-interactive) and key logins, passphrase-protected keys, tabs and split panes, and optional sync work. Jump hosts and port forwards are saved with a host but not used yet; Burrow refuses to connect to a host that has a jump host set rather than going around it. Host key checking is not done yet, so do not use it on untrusted networks.

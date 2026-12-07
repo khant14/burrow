@@ -21,14 +21,10 @@ class KeychainSecrets implements SecretStore {
     mOptions: MacOsOptions(usesDataProtectionKeychain: false),
   );
 
+  /// Throws when the keychain can't be read (locked, or access denied), so
+  /// that isn't mistaken for being signed out.
   @override
-  Future<String?> read(String key) async {
-    try {
-      return await _s.read(key: key);
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<String?> read(String key) => _s.read(key: key);
 
   @override
   Future<void> write(String key, String value) =>
@@ -90,8 +86,18 @@ class SyncService extends ChangeNotifier {
   Future<void> restore() async {
     final c = app.syncConfig;
     if (c == null) return;
-    final token = await _secrets.read(_kToken);
-    final vault = await _secrets.read(_kVault);
+    final String? token, vault;
+    try {
+      token = await _secrets.read(_kToken);
+      vault = await _secrets.read(_kVault);
+    } catch (e) {
+      // A locked keychain isn't a sign-out: keep the sync state and pending
+      // deletes, and resume at the next launch or sign-in.
+      status = SyncStatus.error;
+      error = "Couldn't open the keychain to resume sync. $e";
+      notifyListeners();
+      return;
+    }
     if (token == null || vault == null) {
       // Keychain was cleared; ask to sign in again but keep every host.
       app.stopSync();
@@ -159,8 +165,8 @@ class SyncService extends ChangeNotifier {
     final a = _account!;
     status = SyncStatus.syncing;
     notifyListeners();
-    final snapshot = app.syncSnapshot();
     try {
+      final snapshot = app.syncSnapshot();
       final r = await syncRound(
         account: a,
         cursor: app.syncConfig?.cursor ?? 0,
@@ -177,6 +183,7 @@ class SyncService extends ChangeNotifier {
       status = SyncStatus.idle;
       error = null;
     } catch (e) {
+      if (_account != a) return; // signed out meanwhile
       final msg = e.toString();
       status = msg.contains("Can't reach")
           ? SyncStatus.offline

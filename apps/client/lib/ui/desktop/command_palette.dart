@@ -49,7 +49,38 @@ class _Palette extends StatefulWidget {
 class _PaletteState extends State<_Palette> {
   final _query = TextEditingController();
   final _scroll = ScrollController();
+  final _selected = GlobalKey();
   int _sel = 0;
+
+  @override
+  void dispose() {
+    _query.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Moves the selection by [delta], wrapping, and scrolls it into view.
+  void _move(int delta) {
+    final n = _matches.length;
+    if (n == 0) return;
+    setState(() => _sel = (_sel + delta + n) % n);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final row = _selected.currentContext;
+      if (row != null) {
+        Scrollable.ensureVisible(
+          row,
+          duration: kFast,
+          alignmentPolicy: delta > 0
+              ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+              : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        );
+      } else {
+        // Wrapped to the far end, which isn't laid out yet.
+        _scroll.jumpTo(_sel == 0 ? 0 : _scroll.position.maxScrollExtent);
+      }
+    });
+  }
 
   List<PaletteAction> get _matches {
     final q = _query.text.toLowerCase().trim();
@@ -67,9 +98,9 @@ class _PaletteState extends State<_Palette> {
     }
     final n = _matches.length;
     if (e.logicalKey == LogicalKeyboardKey.arrowDown) {
-      setState(() => _sel = n == 0 ? 0 : (_sel + 1) % n);
+      _move(1);
     } else if (e.logicalKey == LogicalKeyboardKey.arrowUp) {
-      setState(() => _sel = n == 0 ? 0 : (_sel - 1 + n) % n);
+      _move(-1);
     } else if (e.logicalKey == LogicalKeyboardKey.enter) {
       if (n > 0) Navigator.pop(context, _matches[_sel]);
     } else if (e.logicalKey == LogicalKeyboardKey.escape) {
@@ -94,6 +125,7 @@ class _PaletteState extends State<_Palette> {
       }
       rows.add(
         HoverRow(
+          key: i == _sel ? _selected : null,
           selected: i == _sel,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           onTap: () => Navigator.pop(context, a),
@@ -162,7 +194,10 @@ class _PaletteState extends State<_Palette> {
                       child: TextField(
                         controller: _query,
                         autofocus: true,
-                        onChanged: (_) => setState(() => _sel = 0),
+                        onChanged: (_) {
+                          setState(() => _sel = 0);
+                          if (_scroll.hasClients) _scroll.jumpTo(0);
+                        },
                         onSubmitted: (_) {
                           if (_matches.isNotEmpty) {
                             Navigator.pop(context, _matches[_sel]);

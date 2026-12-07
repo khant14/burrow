@@ -1,4 +1,5 @@
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/host.dart';
@@ -28,7 +29,8 @@ Future<void> editHost(
     },
     onDelete: host == null
         ? null
-        : () {
+        : () async {
+            if (!await confirmRemoveHost(ctx, host) || !ctx.mounted) return;
             app.removeHost(host);
             Navigator.pop(ctx);
           },
@@ -60,6 +62,21 @@ Future<void> editHost(
         child: editor(ctx),
       ),
     ),
+  );
+}
+
+/// Asks before removing [h]. Its saved key goes with it, and with sync on the
+/// host disappears from the other devices too.
+Future<bool> confirmRemoveHost(BuildContext context, Host h) {
+  final syncing = Scope.of(context).app.syncConfig != null;
+  return confirm(
+    context,
+    title: 'Remove ${h.label}?',
+    body:
+        'Burrow forgets this host, along with any private key saved for it '
+        'on this device.${syncing ? ' Your other devices drop it too.' : ''}',
+    action: 'Remove',
+    danger: true,
   );
 }
 
@@ -106,14 +123,34 @@ class _HostEditorState extends State<HostEditor> {
   /// Key text picked or pasted in this editor, saved with the host.
   String? _newPem;
 
+  String? _hostError, _portError;
+  bool _saving = false;
+
   @override
   void initState() {
     super.initState();
     if (widget.host != null) {
       KeyStore.read(_id).then((k) {
         if (mounted && k != null) setState(() => _storedKey = true);
-      });
+      }, onError: (Object _) {});
     }
+  }
+
+  @override
+  void dispose() {
+    for (final c in [
+      _label,
+      _hostname,
+      _port,
+      _user,
+      _group,
+      _key,
+      _jump,
+      _forwards,
+    ]) {
+      c.dispose();
+    }
+    super.dispose();
   }
 
   Future<void> _pasteKey() async {
@@ -179,12 +216,16 @@ class _HostEditorState extends State<HostEditor> {
 
   Future<void> _chooseKeyFile() async {
     final f = await openFile(initialDirectory: expandHome('~/.ssh'));
-    if (f == null) return;
-    if (!isApple) {
+    if (f == null || !mounted) return;
+    if (!KeyStore.inKeychain) {
       setState(() => _key.text = f.path);
       return;
     }
-    _useKey(await f.readAsString());
+    try {
+      _useKey(await f.readAsString());
+    } catch (_) {
+      _useKey(''); // not text: reported as not a key
+    }
   }
 
   void _useKey(String? pem) {
@@ -202,24 +243,50 @@ class _HostEditorState extends State<HostEditor> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     final hostname = _hostname.text.trim();
-    if (hostname.isEmpty) return;
-    if (_auth == AuthMethod.key && _newPem != null) {
-      await KeyStore.write(_id, _newPem!);
-    } else if (_auth == AuthMethod.password && _storedKey) {
-      await KeyStore.delete(_id);
+    final port = int.tryParse(_port.text.trim());
+    setState(() {
+      _hostError = hostname.isEmpty ? 'Enter a host name or address' : null;
+      _portError = port == null || port < 1 || port > 65535
+          ? '1 to 65535'
+          : null;
+    });
+    if (_hostError != null || _portError != null) return;
+    _saving = true;
+    try {
+      if (_auth == AuthMethod.key && _newPem != null) {
+        await KeyStore.write(_id, _newPem!);
+      } else if (_auth == AuthMethod.password && _storedKey) {
+        await KeyStore.delete(_id);
+      }
+    } catch (e) {
+      _saving = false;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text("Couldn't save the key in the keychain: $e")),
+        );
+      }
+      return;
     }
     if (!mounted) return;
+    final path = _key.text.trim();
     widget.onSave(
       Host(
         id: _id,
         label: _label.text.trim().isEmpty ? hostname : _label.text.trim(),
         hostname: hostname,
-        port: int.tryParse(_port.text) ?? 22,
+        port: port!,
         username: _user.text.trim(),
         group: _group.text.trim(),
         auth: _auth,
-        keyPath: _auth == AuthMethod.key && !isApple ? _key.text.trim() : null,
+        keyPath: _auth != AuthMethod.key
+            ? null
+            // Where keys live in the keychain, keep the path from another
+            // device or ~/.ssh/config: that device still needs it.
+            : KeyStore.inKeychain
+            ? widget.host?.keyPath
+            : (path.isEmpty ? null : path),
         jumpHost: _jump.text.trim().isEmpty ? null : _jump.text.trim(),
         forwards: _forwards.text
             .split('\n')
@@ -230,10 +297,11 @@ class _HostEditorState extends State<HostEditor> {
     );
   }
 
-  /// Apple apps can't read ~/.ssh, so the key is pasted or picked and kept in the keychain.
-  /// Elsewhere a path works, and the file picker fills it in.
+  /// Where apps can't read ~/.ssh (see [KeyStore.inKeychain]) the key is
+  /// pasted or picked and kept in the keychain. Elsewhere a path works, and the
+  /// file picker fills it in.
   Widget _keyField(BurrowColors c) {
-    if (!isApple) {
+    if (!KeyStore.inKeychain) {
       return TextField(
         controller: _key,
         decoration: InputDecoration(
@@ -334,9 +402,12 @@ class _HostEditorState extends State<HostEditor> {
                     child: TextField(
                       controller: _hostname,
                       autofocus: widget.host == null,
-                      decoration: const InputDecoration(
+                      autocorrect: false,
+                      keyboardType: TextInputType.url,
+                      decoration: InputDecoration(
                         labelText: 'Host',
                         hintText: '10.0.0.4 or example.com',
+                        errorText: _hostError,
                       ),
                     ),
                   ),
@@ -345,7 +416,11 @@ class _HostEditorState extends State<HostEditor> {
                     child: TextField(
                       controller: _port,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Port'),
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: InputDecoration(
+                        labelText: 'Port',
+                        errorText: _portError,
+                      ),
                     ),
                   ),
                 ],
@@ -368,10 +443,10 @@ class _HostEditorState extends State<HostEditor> {
                       ),
                       onSelected: (v) => _group.text = v,
                       fieldViewBuilder: (ctx, ctrl, focus, _) {
-                        ctrl.addListener(() => _group.text = ctrl.text);
                         return TextField(
                           controller: ctrl,
                           focusNode: focus,
+                          onChanged: (v) => _group.text = v,
                           decoration: const InputDecoration(
                             labelText: 'Burrow',
                             hintText: 'Production',
@@ -462,7 +537,16 @@ class _HostEditorState extends State<HostEditor> {
                     : Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            Text(
+                              "Kept with the host for later. Burrow doesn't "
+                              'connect through jump hosts or open port '
+                              'forwards yet, and won\'t connect to a host '
+                              'that has a jump host set.',
+                              style: TextStyle(fontSize: 12, color: c.faint),
+                            ),
+                            gap,
                             TextField(
                               controller: _jump,
                               decoration: const InputDecoration(

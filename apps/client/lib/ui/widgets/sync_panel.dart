@@ -26,6 +26,13 @@ class SyncSection extends StatelessWidget {
                 'device first.',
                 style: small,
               ),
+              if (sync.error != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  sync.error!,
+                  style: TextStyle(fontSize: 12, color: c.danger),
+                ),
+              ],
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: () => showSyncSignIn(context),
@@ -92,86 +99,8 @@ String _lastSyncedText(DateTime? t) {
   return 'Synced ${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
 }
 
-Widget _card(BuildContext ctx, {required List<Widget> children}) {
-  final c = ctx.c;
-  final screen = MediaQuery.sizeOf(ctx);
-  // Fits narrow windows and large text: never wider than the screen, and
-  // scrolls instead of overflowing when taller than it.
-  return Material(
-    type: MaterialType.transparency,
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: (screen.width - 32).clamp(0, 400),
-          maxHeight: (screen.height - 32).clamp(0, double.infinity),
-        ),
-        child: Container(
-          decoration: BoxDecoration(
-            color: c.raised,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: c.border),
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: children,
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-Future<bool> _confirm(
-  BuildContext context, {
-  required String title,
-  required String body,
-  required String action,
-  bool danger = false,
-}) async {
-  final ok = await showFadeDialog<bool>(context, (ctx) {
-    final c = ctx.c;
-    return _card(
-      ctx,
-      children: [
-        Heading(title, size: 20),
-        const SizedBox(height: 8),
-        Text(body, style: TextStyle(fontSize: 12.5, color: c.muted)),
-        const SizedBox(height: 18),
-        OverflowBar(
-          alignment: MainAxisAlignment.end,
-          overflowAlignment: OverflowBarAlignment.end,
-          spacing: 8,
-          overflowSpacing: 8,
-          children: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: danger
-                  ? FilledButton.styleFrom(
-                      backgroundColor: c.danger,
-                      foregroundColor: Colors.white,
-                    )
-                  : null,
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(action),
-            ),
-          ],
-        ),
-      ],
-    );
-  });
-  return ok ?? false;
-}
-
 Future<void> _confirmSignOut(BuildContext context, SyncService sync) async {
-  if (await _confirm(
+  if (await confirm(
     context,
     title: 'Sign out of sync?',
     body:
@@ -184,7 +113,7 @@ Future<void> _confirmSignOut(BuildContext context, SyncService sync) async {
 }
 
 Future<void> _confirmDelete(BuildContext context, SyncService sync) async {
-  if (!await _confirm(
+  if (!await confirm(
     context,
     title: 'Delete your sync account?',
     body:
@@ -238,6 +167,8 @@ class _SignInDialogState extends State<_SignInDialog> {
   }
 
   Future<void> _submit() async {
+    // Enter in the password field can arrive while a sign-in is running.
+    if (_busy) return;
     if (_server.text.trim().isEmpty ||
         _email.text.trim().isEmpty ||
         _password.text.isEmpty) {
@@ -267,7 +198,7 @@ class _SignInDialogState extends State<_SignInDialog> {
   Widget build(BuildContext context) {
     final c = context.c;
     const gap = SizedBox(height: 12);
-    return _card(
+    return dialogCard(
       context,
       children: [
         Heading(

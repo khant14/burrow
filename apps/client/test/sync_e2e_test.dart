@@ -15,8 +15,16 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final _root = Directory.current.parent.parent.path;
-final _lib = File('$_root/target/debug/librust_lib_burrow.so');
-final _server = File('$_root/target/debug/burrow-server');
+final _lib = File(
+  '$_root/target/debug/${Platform.isMacOS
+      ? 'librust_lib_burrow.dylib'
+      : Platform.isWindows
+      ? 'rust_lib_burrow.dll'
+      : 'librust_lib_burrow.so'}',
+);
+final _server = File(
+  '$_root/target/debug/burrow-server${Platform.isWindows ? '.exe' : ''}',
+);
 const _port = 18431;
 const _url = 'http://127.0.0.1:$_port';
 

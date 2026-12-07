@@ -1,5 +1,5 @@
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
@@ -8,8 +8,41 @@ import '../theme.dart';
 import 'art.dart';
 import 'common.dart';
 
-final bool isDesktop =
-    Platform.isMacOS || Platform.isLinux || Platform.isWindows;
+bool get isDesktop => switch (defaultTargetPlatform) {
+  TargetPlatform.macOS ||
+  TargetPlatform.linux ||
+  TargetPlatform.windows => true,
+  _ => false,
+};
+
+/// Copy and paste inside the terminal. ⌘ keys never reach the shell, so Apple
+/// platforms keep ⌘C, ⌘V and ⌘A. Elsewhere Ctrl+A, Ctrl+V and friends belong
+/// to the shell (start of line, screen's prefix, vim's block select), so copy,
+/// paste and select all take Shift as in other Linux terminals, and
+/// Shift+Insert pastes.
+Map<ShortcutActivator, Intent> get terminalShortcuts =>
+    isApple ? _appleShortcuts : _shiftShortcuts;
+
+// Kept as single instances: the terminal re-registers its shortcuts whenever
+// it is handed a different map.
+final _appleShortcuts = <ShortcutActivator, Intent>{
+  const SingleActivator(LogicalKeyboardKey.keyC, meta: true):
+      CopySelectionTextIntent.copy,
+  const SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+      const PasteTextIntent(SelectionChangedCause.keyboard),
+  const SingleActivator(LogicalKeyboardKey.keyA, meta: true):
+      const SelectAllTextIntent(SelectionChangedCause.keyboard),
+};
+final _shiftShortcuts = <ShortcutActivator, Intent>{
+  const SingleActivator(LogicalKeyboardKey.keyC, control: true, shift: true):
+      CopySelectionTextIntent.copy,
+  const SingleActivator(LogicalKeyboardKey.keyV, control: true, shift: true):
+      const PasteTextIntent(SelectionChangedCause.keyboard),
+  const SingleActivator(LogicalKeyboardKey.insert, shift: true):
+      const PasteTextIntent(SelectionChangedCause.keyboard),
+  const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true):
+      const SelectAllTextIntent(SelectionChangedCause.keyboard),
+};
 
 /// A terminal with a quiet overlay for connecting / closed / failed states.
 class TerminalPane extends StatelessWidget {
@@ -47,6 +80,7 @@ class TerminalPane extends StatelessWidget {
                     key: ValueKey(session.id),
                     theme: theme,
                     focusNode: focusNode ?? session.focusNode,
+                    shortcuts: terminalShortcuts,
                     // Desktop reads raw key events; the IME path drops or repeats keys there.
                     hardwareKeyboardOnly: isDesktop,
                     onKeyEvent: (_, e) => isAppShortcut(e)

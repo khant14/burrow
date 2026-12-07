@@ -1,5 +1,4 @@
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -33,11 +32,13 @@ class Scope extends InheritedWidget {
       app != old.app || workspace != old.workspace;
 }
 
-final bool isMac = Platform.isMacOS;
+// Layout and shortcut choices follow the target platform rather than the host
+// OS, so they agree with the rest of Flutter (and tests can pick a platform).
+bool get isMac => defaultTargetPlatform == TargetPlatform.macOS;
 
 /// iPad and Mac share the ⌘ shortcut layer.
-final bool isApple = Platform.isMacOS || Platform.isIOS;
-final String modKey = isApple ? '⌘' : 'Ctrl+Shift+';
+bool get isApple => isMac || defaultTargetPlatform == TargetPlatform.iOS;
+String get modKey => isApple ? '⌘' : 'Ctrl+Shift+';
 
 /// True while the app's shortcut modifier is held (⌘ on macOS, Ctrl+Shift elsewhere).
 /// Terminals ignore these keys so app shortcuts never leak into the shell.
@@ -119,6 +120,7 @@ class HoverRow extends StatefulWidget {
     required this.child,
     this.onTap,
     this.onSecondaryTapDown,
+    this.onLongPressStart,
     this.selected = false,
     this.padding = const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     this.radius = 6,
@@ -126,6 +128,7 @@ class HoverRow extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
   final GestureTapDownCallback? onSecondaryTapDown;
+  final GestureLongPressStartCallback? onLongPressStart;
   final bool selected;
   final EdgeInsets padding;
   final double radius;
@@ -151,6 +154,7 @@ class _HoverRowState extends State<HoverRow> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           onSecondaryTapDown: widget.onSecondaryTapDown,
+          onLongPressStart: widget.onLongPressStart,
           child: AnimatedContainer(
             duration: kFast,
             padding: widget.padding,
@@ -235,59 +239,156 @@ Future<T?> showFadeDialog<T>(
   );
 }
 
-Future<String?> askPassword(BuildContext context, String address) {
-  final ctrl = TextEditingController();
-  return showFadeDialog<String>(context, (ctx) {
-    final c = ctx.c;
-    return Material(
-      type: MaterialType.transparency,
-      child: Container(
-        width: 360,
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: c.raised,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: c.border),
+/// A dialog surface that fits narrow windows, large text and an open on-screen
+/// keyboard: never wider than the screen, kept above the keyboard, and
+/// scrolling instead of overflowing when taller than the space left.
+Widget dialogCard(
+  BuildContext ctx, {
+  required List<Widget> children,
+  double width = 400,
+}) {
+  final c = ctx.c;
+  final screen = MediaQuery.sizeOf(ctx);
+  final keyboard = MediaQuery.viewInsetsOf(ctx);
+  return Material(
+    type: MaterialType.transparency,
+    child: Padding(
+      padding: const EdgeInsets.all(16) + keyboard,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: (screen.width - 32).clamp(0, width),
+          maxHeight: (screen.height - 32 - keyboard.vertical).clamp(
+            0,
+            double.infinity,
+          ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Container(
+          decoration: BoxDecoration(
+            color: c.raised,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.border),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Asks before doing something that can't be undone. True means go ahead.
+Future<bool> confirm(
+  BuildContext context, {
+  required String title,
+  required String body,
+  required String action,
+  bool danger = false,
+}) async {
+  final ok = await showFadeDialog<bool>(context, (ctx) {
+    final c = ctx.c;
+    return dialogCard(
+      ctx,
+      children: [
+        Heading(title, size: 20),
+        const SizedBox(height: 8),
+        Text(body, style: TextStyle(fontSize: 12.5, color: c.muted)),
+        const SizedBox(height: 18),
+        OverflowBar(
+          alignment: MainAxisAlignment.end,
+          overflowAlignment: OverflowBarAlignment.end,
+          spacing: 8,
+          overflowSpacing: 8,
           children: [
-            const Heading('Knock knock', size: 20),
-            const SizedBox(height: 4),
-            Text(
-              'Password for $address. Burrow keeps it for this session only.',
-              style: TextStyle(fontSize: 12.5, color: c.muted),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              obscureText: true,
-              decoration: const InputDecoration(hintText: 'Password'),
-              onSubmitted: (v) => Navigator.pop(ctx, v),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancel'),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx, ctrl.text),
-                  child: const Text('Open tunnel'),
-                ),
-              ],
+            FilledButton(
+              style: danger
+                  ? FilledButton.styleFrom(
+                      backgroundColor: c.danger,
+                      foregroundColor: Colors.white,
+                    )
+                  : null,
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(action),
             ),
           ],
         ),
-      ),
+      ],
+    );
+  });
+  return ok ?? false;
+}
+
+/// Asks for a secret that Burrow keeps in memory for this session only.
+Future<String?> askSecret(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String hint,
+}) {
+  final ctrl = TextEditingController();
+  return showFadeDialog<String>(context, (ctx) {
+    final c = ctx.c;
+    return dialogCard(
+      ctx,
+      width: 360,
+      children: [
+        Heading(title, size: 20),
+        const SizedBox(height: 4),
+        Text(message, style: TextStyle(fontSize: 12.5, color: c.muted)),
+        const SizedBox(height: 16),
+        TextField(
+          controller: ctrl,
+          autofocus: true,
+          obscureText: true,
+          decoration: InputDecoration(hintText: hint),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        const SizedBox(height: 16),
+        OverflowBar(
+          alignment: MainAxisAlignment.end,
+          overflowAlignment: OverflowBarAlignment.end,
+          spacing: 8,
+          overflowSpacing: 8,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text),
+              child: const Text('Open tunnel'),
+            ),
+          ],
+        ),
+      ],
     );
   });
 }
+
+Future<String?> askPassword(BuildContext context, String address) => askSecret(
+  context,
+  title: 'Knock knock',
+  message: 'Password for $address. Burrow keeps it for this session only.',
+  hint: 'Password',
+);
+
+Future<String?> askPassphrase(BuildContext context, String host) => askSecret(
+  context,
+  title: 'Unlock the key',
+  message:
+      'The private key for $host is locked with a passphrase. Burrow keeps '
+      'it for this session only.',
+  hint: 'Passphrase',
+);
 
 /// Inline server health: latency and a tiny history, or "unreachable".
 class HealthBadge extends StatelessWidget {

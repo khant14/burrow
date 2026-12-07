@@ -6,7 +6,8 @@
 //! only ever sees ciphertext.
 //!
 //! Merge rules (sync must never lose local data):
-//! - Remote changes apply to items that have no unsynced local edits.
+//! - Remote changes apply to items that have no unsynced local edits, unless
+//!   the server's copy is older than this device's; then ours is sent again.
 //! - When both sides changed an item, the newer edit wins.
 //! - A local edit always beats a remote delete; the item comes back for everyone.
 use anyhow::{anyhow, bail, Context, Result};
@@ -54,6 +55,9 @@ pub struct RoundResult {
     pub cursor: i64,
 }
 
+/// Items per upload request.
+const PUSH_BATCH: usize = 200;
+
 /// Plaintext inside each item's ciphertext.
 #[derive(Serialize, Deserialize)]
 struct Sealed {
@@ -76,8 +80,17 @@ pub fn normalize_server(server: &str) -> String {
     let local = host == "localhost"
         || host.ends_with(".local")
         || !host.contains('.')
-        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private() || ip.is_loopback() || ip.is_link_local());
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| {
+            ip.is_private() || ip.is_loopback() || ip.is_link_local() || is_shared(ip)
+        });
     format!("{}://{s}", if local { "http" } else { "https" })
+}
+
+/// 100.64.0.0/10, the carrier-grade NAT range. Tailscale gives devices addresses
+/// here, and its tunnel is already encrypted.
+fn is_shared(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (b & 0xC0) == 64
 }
 
 struct Derived {
@@ -85,7 +98,13 @@ struct Derived {
     kek: [u8; 32],
 }
 
-fn derive(email: &str, password: &str) -> Result<Derived> {
+/// Argon2 is deliberately slow (a few hundred ms), so it runs off the async workers.
+async fn derive(email: &str, password: &str) -> Result<Derived> {
+    let (email, password) = (email.to_owned(), password.to_owned());
+    tokio::task::spawn_blocking(move || derive_now(&email, &password)).await?
+}
+
+fn derive_now(email: &str, password: &str) -> Result<Derived> {
     let salt = Sha256::digest(format!("burrow-sync:{email}").as_bytes());
     let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| anyhow!("{e}"))?;
     let mut master = [0u8; 32];
@@ -156,7 +175,7 @@ pub async fn register(server: &str, email: &str, password: &str) -> Result<Accou
     if password.chars().count() < 8 {
         bail!("Use at least 8 characters for the sync password.");
     }
-    let d = derive(&email, password)?;
+    let d = derive(&email, password).await?;
     let c = http();
     let res = c
         .post(format!("{server}/v1/auth/register"))
@@ -165,11 +184,15 @@ pub async fn register(server: &str, email: &str, password: &str) -> Result<Accou
         .await
         .map_err(net)?;
     let token = check(res).await?.json::<LoginResponse>().await?.token;
-    let vault_key = put_new_vault_key(&c, &server, &token, &d.kek).await?;
+    let vault_key = put_new_vault_key(&c, &server, &token, &d.kek)
+        .await?
+        .context("the new account already has a vault key")?;
     Ok(Account { server, email, token, vault_key })
 }
 
-async fn put_new_vault_key(c: &reqwest::Client, server: &str, token: &str, kek: &[u8; 32]) -> Result<String> {
+/// Creates and uploads a vault key. `None` when the account already has one:
+/// the server keeps the first, so two devices can't each set their own.
+async fn put_new_vault_key(c: &reqwest::Client, server: &str, token: &str, kek: &[u8; 32]) -> Result<Option<String>> {
     let mut vk = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut vk);
     let (ciphertext, nonce) = seal(kek, b"vault key", &vk)?;
@@ -180,15 +203,27 @@ async fn put_new_vault_key(c: &reqwest::Client, server: &str, token: &str, kek: 
         .send()
         .await
         .map_err(net)?;
+    if res.status() == StatusCode::CONFLICT {
+        return Ok(None);
+    }
     check(res).await?;
-    Ok(B64.encode(vk))
+    Ok(Some(B64.encode(vk)))
+}
+
+/// Downloads and unwraps the vault key; `None` if the account has none yet.
+async fn get_vault_key(c: &reqwest::Client, server: &str, token: &str, kek: &[u8; 32]) -> Result<Option<String>> {
+    let res = c.get(format!("{server}/v1/vault/key")).bearer_auth(token).send().await.map_err(net)?;
+    let wrapped: Option<WrappedVaultKey> = check(res).await?.json().await?;
+    wrapped
+        .map(|w| Ok(B64.encode(open(kek, b"vault key", &w.ciphertext, &w.nonce).context("unwrap vault key")?)))
+        .transpose()
 }
 
 /// Signs in and unwraps the vault key with the password.
 pub async fn login(server: &str, email: &str, password: &str) -> Result<Account> {
     let server = normalize_server(server);
     let email = normalize_email(email);
-    let d = derive(&email, password)?;
+    let d = derive(&email, password).await?;
     let c = http();
     let res = c
         .post(format!("{server}/v1/auth/login"))
@@ -197,12 +232,14 @@ pub async fn login(server: &str, email: &str, password: &str) -> Result<Account>
         .await
         .map_err(net)?;
     let token = check(res).await?.json::<LoginResponse>().await?.token;
-    let res = c.get(format!("{server}/v1/vault/key")).bearer_auth(&token).send().await.map_err(net)?;
-    let wrapped: Option<WrappedVaultKey> = check(res).await?.json().await?;
-    let vault_key = match wrapped {
-        Some(w) => B64.encode(open(&d.kek, b"vault key", &w.ciphertext, &w.nonce).context("unwrap vault key")?),
-        // Registered but the key upload never finished.
-        None => put_new_vault_key(&c, &server, &token, &d.kek).await?,
+    let vault_key = match get_vault_key(&c, &server, &token, &d.kek).await? {
+        Some(k) => k,
+        // Registered, but the key upload never finished. If another device
+        // finishes it first, use the key it set.
+        None => match put_new_vault_key(&c, &server, &token, &d.kek).await? {
+            Some(k) => k,
+            None => get_vault_key(&c, &server, &token, &d.kek).await?.context("the vault key went missing")?,
+        },
     };
     Ok(Account { server, email, token, vault_key })
 }
@@ -245,11 +282,17 @@ pub async fn sync_round(account: &Account, cursor: i64, local: Vec<LocalItem>) -
             break;
         }
     }
+    // An item this device can't read (damaged, or written in a newer format)
+    // is skipped rather than failing the round, so one bad record can't stop
+    // everything else from syncing. The cursor stays below it, so it is read
+    // again next round, and after an app update.
+    let mut unreadable: Option<i64> = None;
     let mut decoded = Vec::with_capacity(remote.len());
     for it in remote {
-        let plain = open(&key, it.id.as_bytes(), &it.ciphertext, &it.nonce)
-            .with_context(|| format!("item {}", it.id))?;
-        let s: Sealed = serde_json::from_slice(&plain)?;
+        let Ok(s) = unseal(&key, &it) else {
+            unreadable = Some(unreadable.map_or(it.seq, |seq| seq.min(it.seq)));
+            continue;
+        };
         decoded.push(LocalItem {
             id: it.id,
             kind: it.kind,
@@ -262,30 +305,36 @@ pub async fn sync_round(account: &Account, cursor: i64, local: Vec<LocalItem>) -
 
     let (apply, to_push) = merge(local, decoded);
 
-    let mut pushed = Vec::new();
-    if !to_push.is_empty() {
-        let mut items = Vec::with_capacity(to_push.len());
-        for l in &to_push {
-            let plain = serde_json::to_vec(&Sealed {
-                data: if l.deleted { String::new() } else { l.data.clone() },
-                updated_at: l.updated_at,
-            })?;
-            let (ciphertext, nonce) = seal(&key, l.id.as_bytes(), &plain)?;
-            items.push(Item { id: l.id.clone(), kind: l.kind.clone(), ciphertext, nonce, deleted: l.deleted, seq: 0 });
-        }
+    let mut items = Vec::with_capacity(to_push.len());
+    for l in &to_push {
+        let plain = serde_json::to_vec(&Sealed {
+            data: if l.deleted { String::new() } else { l.data.clone() },
+            updated_at: l.updated_at,
+        })?;
+        let (ciphertext, nonce) = seal(&key, l.id.as_bytes(), &plain)?;
+        items.push(Item { id: l.id.clone(), kind: l.kind.clone(), ciphertext, nonce, deleted: l.deleted, seq: 0 });
+    }
+    // In batches, so a first sync of a big vault stays under the server's request size limit.
+    for batch in items.chunks(PUSH_BATCH) {
         let res = c
             .put(format!("{server}/v1/items"))
             .bearer_auth(&account.token)
-            .json(&items)
+            .json(batch)
             .send()
             .await
             .map_err(net)?;
         check(res).await?;
-        pushed = to_push.into_iter().map(|l| l.id).collect();
     }
+    let pushed = to_push.into_iter().map(|l| l.id).collect();
     // Keep the pull cursor (not the push one) so changes other devices made in
     // between are not skipped. Our own pushes come back once and merge as no-ops.
-    Ok(RoundResult { apply, pushed, cursor: since })
+    let cursor = unreadable.map_or(since, |seq| seq - 1);
+    Ok(RoundResult { apply, pushed, cursor })
+}
+
+fn unseal(key: &[u8], it: &Item) -> Result<Sealed> {
+    let plain = open(key, it.id.as_bytes(), &it.ciphertext, &it.nonce)?;
+    Ok(serde_json::from_slice(&plain)?)
 }
 
 /// Pure merge. Returns (remote changes to apply locally, local items to push).
@@ -298,6 +347,7 @@ pub fn merge(local: Vec<LocalItem>, remote: Vec<LocalItem>) -> (Vec<LocalItem>, 
     }
     let mut by_id: HashMap<String, LocalItem> = local.into_iter().map(|l| (l.id.clone(), l)).collect();
     let mut apply = Vec::new();
+    let mut resend = Vec::new();
     for (id, r) in latest {
         match by_id.get(&id) {
             None => {
@@ -306,10 +356,17 @@ pub fn merge(local: Vec<LocalItem>, remote: Vec<LocalItem>) -> (Vec<LocalItem>, 
                 }
             }
             Some(l) if !l.dirty => {
-                // Skip echoes of what we already have.
-                let same = l.deleted == r.deleted && l.updated_at == r.updated_at && (r.deleted || l.data == r.data);
-                if !same {
-                    apply.push(r);
+                if r.updated_at < l.updated_at {
+                    // The server holds an older edit than ours: another device
+                    // merged against a stale pull and pushed after us. The newer
+                    // edit should win everywhere, so ours goes up again.
+                    resend.push(id);
+                } else {
+                    // Skip echoes of what we already have.
+                    let same = l.deleted == r.deleted && l.updated_at == r.updated_at && (r.deleted || l.data == r.data);
+                    if !same {
+                        apply.push(r);
+                    }
                 }
             }
             Some(l) => {
@@ -323,6 +380,11 @@ pub fn merge(local: Vec<LocalItem>, remote: Vec<LocalItem>) -> (Vec<LocalItem>, 
                     apply.push(r);
                 }
             }
+        }
+    }
+    for id in resend {
+        if let Some(l) = by_id.get_mut(&id) {
+            l.dirty = true;
         }
     }
     let mut to_push: Vec<LocalItem> = by_id.into_values().filter(|l| l.dirty).collect();
@@ -365,12 +427,28 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_clean_copy_overrides_an_older_server_version() {
+        // Another device pushed an older edit after ours reached the server.
+        let (apply, push) = merge(vec![it("a", "newer", 200, false, false)], vec![it("a", "older", 150, false, false)]);
+        assert!(apply.is_empty());
+        assert_eq!(push.len(), 1);
+        assert_eq!(push[0].data, "newer");
+        // Same for an older delete: the later edit wins.
+        let (apply, push) = merge(vec![it("a", "kept", 200, false, false)], vec![it("a", "", 150, true, false)]);
+        assert!(apply.is_empty());
+        assert_eq!(push[0].data, "kept");
+    }
+
+    #[test]
     fn server_scheme_defaults() {
         assert_eq!(normalize_server("localhost:8080/"), "http://localhost:8080");
         assert_eq!(normalize_server("192.168.1.5:8080"), "http://192.168.1.5:8080");
         assert_eq!(normalize_server("mac-mini.local:8080"), "http://mac-mini.local:8080");
         assert_eq!(normalize_server("sync.example.com"), "https://sync.example.com");
         assert_eq!(normalize_server("http://sync.example.com"), "http://sync.example.com");
+        // Tailscale addresses (100.64.0.0/10) are tunnelled already.
+        assert_eq!(normalize_server("100.116.132.100:8080"), "http://100.116.132.100:8080");
+        assert_eq!(normalize_server("100.128.0.1"), "https://100.128.0.1");
     }
 
     #[test]

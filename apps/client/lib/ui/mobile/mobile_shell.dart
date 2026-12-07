@@ -25,8 +25,9 @@ class _MobileShellState extends State<MobileShell> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    Scope.of(context).workspace.askPassword = (h) =>
-        askPassword(context, h.label);
+    final ws = Scope.of(context).workspace;
+    ws.askPassword = (h) => askPassword(context, h.label);
+    ws.askPassphrase = (h) => askPassphrase(context, h.label);
   }
 
   Future<void> _open(Host h) async {
